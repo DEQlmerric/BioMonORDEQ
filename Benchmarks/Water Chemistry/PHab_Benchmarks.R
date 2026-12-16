@@ -1,0 +1,840 @@
+# _____       __                               ____                  _                          _        
+#|  __ \     / _|                             |  _ \                | |                        | |       
+#| |__) |___| |_ ___ _ __ ___ _ __   ___ ___  | |_) | ___ _ __   ___| |__  _ __ ___   __ _ _ __| | _____ 
+#|  _  // _ \  _/ _ \ '__/ _ \ '_ \ / __/ _ \ |  _ < / _ \ '_ \ / __| '_ \| '_ ` _ \ / _` | '__| |/ / __|
+#| | \ \  __/ ||  __/ | |  __/ | | | (_|  __/ | |_) |  __/ | | | (__| | | | | | | | | (_| | |  |   <\__ \
+#|_|  \_\___|_| \___|_|  \___|_| |_|\___\___| |____/ \___|_| |_|\___|_| |_|_| |_| |_|\__,_|_|  |_|\_\___/
+
+#OVERVIEW - This script imports, modifies, and summarizes data to support the development of P-Hab reference benchmarks.
+#AUTHORS - A. Thompson & S. Berzins
+#CREATED - 2026
+
+#LOAD PACKAGES
+library(AWQMSdata) # Visit 'https://github.com/TravisPritchardODEQ/AWQMSdata' for installation instructions
+library(tidyverse)
+library(readxl)
+library(writexl)
+library(leaflet)
+library(leaflet.providers)
+library(RColorBrewer)
+library(lubridate)
+
+#-----------------------------------------------------------------------------------------------------------------------------------------------------
+#     ___        _____  __  __ ____      ____    _  _____  _    
+#    / \ \      / / _ \|  \/  / ___|    |  _ \  / \|_   _|/ \   
+#   / _ \ \ /\ / / | | | |\/| \___ \    | | | |/ _ \ | | / _ \  
+#  / ___ \ V  V /| |_| | |  | |___) |   | |_| / ___ \| |/ ___ \ 
+# /_/   \_\_/\_/  \__\_\_|  |_|____/    |____/_/   \_\_/_/   \_\
+#-----------------------------------------------------------------------------------------------------------------------------------------------------
+
+# IMPORT WADEABLE STATIONS WITH A REFERENCE DESIGNATION FROM STATIONS DB (N = 2522 as of 8/8/25, 2520 10/1/25 - wadeable only n=1851)
+stations <- query_stations()
+ref_stations <- stations %>% 
+  filter(ReferenceSite %in% c("REFERENCE" , "MODERATELY DISTURBED", "MOST DISTURBED")) %>%
+  filter(Wade_Boat == "wadeable") %>%
+  filter(MonLocType == 'River/Stream') %>% 
+  select(OrgID, MLocID, Lat_DD, Long_DD, IsFinal, STATE, EcoRegion3,ELEV_Ft, Reachcode, Measure, QC_Comm, Permanent_Identifier, COMID, Wade_Boat)
+rm(stations)
+
+#-----------------------------------------------------------------------------------------------------------------------------------------------------
+# RETRIEVE AWQMS DATA AT REF STATIONS
+# NOTE: DATA PULL CAN TAKE ~5-10 MINUTES; MUST BE CONNECTED TO VPN
+#-----------------------------------------------------------------------------------------------------------------------------------------------------
+phab.all_ref <- AWQMSdata::AWQMS_Bio_Metrics(MLocID = ref_stations$MLocID)
+
+#-----------------------------------------------------------------------------------------------------------------------------------------------------
+# MERGE CHEM AND REF STATIONS TABLE TO BRING IN REFERENCE STATUS AND COMID
+#-----------------------------------------------------------------------------------------------------------------------------------------------------
+phab.all_ref <- inner_join(phab.all_ref, ref_stations, by = "MLocID") %>% 
+  filter(Metric_Name %in% c("LRBS_BW5", "PCT_FN", "V1TM100", "XCDENBK", "XFC_ALL", "XPCMG", "XWD_RAT", "PCT_SAFN"))
+
+# These are the metrics that Shannon wanted to know about.
+# "LRBS_BW5" (RBS = fining or armoring)
+# "PCT_FN" 
+# "PCT_SAFN"  (fines, sand+fines)
+# "V1TM100" = LWD
+# "XCDENBK" = shade (densi)
+# "XFC_ALL"    = fish cover                        
+# "XPCMG"   = vegetative cover                            
+# "XWD_RAT" = width:depth ratio     
+
+#-----------------------------------------------------------------------------------------------------------------------------------------------------
+# REMOVE UNWANTED DATA FROM FURTHER ANALYSIS
+#-----------------------------------------------------------------------------------------------------------------------------------------------------
+phab.ref <- phab.all_ref %>% 
+  filter(DQL != 'E') %>% 
+  filter(COMID != '-99999' | !is.na(COMID)) # drop -99999 COMIDs (no representative watershed) and blank COMIDs.
+
+# TRIM DATA TO LOW FLOW INDEX PERIOD (JUNE 1-OCTOBER 15) and >=1997 ONLY
+phab.ref$Sample_Date <- ymd(phab.ref$Sample_Date)
+phab.ref <- phab.ref %>%
+  filter((month(Sample_Date) > 6 | (month(Sample_Date) == 6 & day(Sample_Date) >= 1)) &
+           (month(Sample_Date) < 10 | (month(Sample_Date) == 10 & day(Sample_Date) <= 15)))
+
+# REMOVE DATA PRIOR TO 1997
+phab.ref <- phab.ref %>% 
+  filter(year(Sample_Date) >= '1997')
+
+# Drop rows where QC_Comm contains 'Used Closed COMID' or -99999
+phab.ref <- phab.ref %>% 
+  filter(!str_detect(QC_Comm, regex('Used closest COMID', ignore_case = TRUE))) %>% 
+  filter(!COMID == '-99999')
+
+#-----------------------------------------------------------------------------------------------------------------------------------------------------
+# MISC. DATA CLEAN-UP
+#-----------------------------------------------------------------------------------------------------------------------------------------------------
+# HARDCODE IN THE LEVEL 3 ECOREGIONS AS TEXT
+phab.ref <- phab.ref %>% 
+  mutate(L3Eco = EcoRegion3) %>%  
+  mutate(L3Eco = case_when(
+    L3Eco == "3" ~ "Willamette Valley",
+    L3Eco == "9" ~ "Eastern Cascades Slopes and Foothills",
+    L3Eco == "11" ~ "Blue Mountains",
+    L3Eco == "78" ~ "Klamath Mountains",
+    L3Eco == "1" ~ "Coast Range",
+    L3Eco == "4" ~ "Cascades",
+    L3Eco == "80" ~ "Northern Basin and Range",
+    L3Eco == "10" ~ "Columbia Plateau",
+    L3Eco == "12" ~ "Snake River Plain")) %>% 
+  relocate(L3Eco, .before = EcoRegion3) %>% 
+  select(-EcoRegion3) %>% 
+  rename(L2Eco = EcoRegion2)
+
+# ECOREGIONS AS FACTORS (in geographic order)
+phab.ref$L3Eco <- factor(phab.ref$L3Eco, levels = c("Coast Range", "Willamette Valley", "Klamath Mountains", "Cascades",
+                                                    "Eastern Cascades Slopes and Foothills", "Columbia Plateau", "Blue Mountains", "Northern Basin and Range", "Snake River Plain"))
+
+# L2 ECOREGIONS AS FACTORS (in geographic order)
+phab.ref$L2Eco <- factor(phab.ref$L2Eco, levels = c("MARINE WEST COAST FOREST", "WESTERN CORDILLERA", "	
+COLD DESERTS")) 
+
+# REF STATUS AS FACTORS
+phab.ref$ReferenceSite <- factor(phab.ref$ReferenceSite, levels = c("REFERENCE", "MODERATELY DISTURBED", "MOST DISTURBED"))
+
+# Score as numeric
+phab.ref$Score <- as.numeric(phab.ref$Score)
+
+#-----------------------------------------------------------------------------------------------------------------------------------------------------
+# RANDOMLY SELECT ONE SITE FROM SITES THAT WERE SAMPLED MORE THAN ONCE, &
+# FROM SITES THAT SHARE A STREAM SEGMENT.  
+#-----------------------------------------------------------------------------------------------------------------------------------------------------
+set.seed(42) # If you run random functions (sample_n() in this case), this will give the same result on subsequent runs.
+
+is_outlier <- function(x) {
+  Q1 <- quantile(x, 0.25, na.rm = TRUE)
+  Q3 <- quantile(x, 0.75, na.rm = TRUE)
+  IQR <- Q3 - Q1
+  lower_bound <- Q1 - 1.5 * IQR
+  upper_bound <- Q3 + 1.5 * IQR
+  # Return TRUE for outliers, FALSE otherwise
+  x < lower_bound | x > upper_bound
+}
+
+#1 If a site was sampled more than once per metric:
+
+# List sites that were sampled more than 5X per metric:
+samp_mult_dates_5plus <- phab.ref %>% 
+  group_by(MLocID, Metric_Name) %>% 
+  filter(n()>=5) %>% 
+  filter(!is_outlier(Score)) %>%  # Drop rows if the result is an outlier (outside of 1.5X the IQR for the available samples for that site and char).
+  sample_n(1) # Randomly select one sampling date per metric.
+
+# Filter by parameter, sort by MLocID. Use this table to get a sense of which rows are being dropped in samp_mult_dates_5plus.
+samp_mult_dates_5plus_checker <- phab.ref %>%
+  group_by(MLocID, Metric_Name) %>%
+  filter(n()>=5) %>%
+  mutate(outlier = is_outlier(Score)) %>%
+  select(MLocID, StationDes,Sample_Date,Metric_Name,Score,outlier)
+
+# List sites that were sampled 2-4X per character and randomly select one.  
+samp_mult_dates_under5 <- chem.ref.wq %>% 
+  group_by(MLocID, Char_Name) %>% 
+  filter(n()>1 & n()<5) %>% 
+  sample_n(1) # randomly choose one sampling date.  For most recent, try slice(which.max(SampleStartDate))
+
+# List sites that were sampled only one time per char.
+samp_single_dates <- chem.ref.wq %>% 
+  group_by(MLocID, Char_Name) %>% 
+  filter(n()==1)
+
+# Join previous three tables together
+samp_dates <- rbind(samp_single_dates, samp_mult_dates_5plus, samp_mult_dates_under5)
+
+#2  ELIMINATE SITES ON THE SAME STREAM SEGMENT 
+# Randomly select one site for sites that share a Reachcode.
+reach_mult <- samp_dates %>%
+  group_by(Reachcode, Char_Name) %>%
+  filter(n()>1) %>% 
+  sample_n(1)
+
+# List sites that have only one sample per stream segment.
+reach_single <- samp_dates %>%
+  group_by(Reachcode, Char_Name) %>%
+  filter(n()==1)
+
+# Join the previous two tables together.
+cal.val_chem.ref.wq <- rbind(reach_mult, reach_single)
+
+#3:  COMID CHECK
+# There are some sites where there is more than one site/reachcode per COMID.  We should randomly select
+# one of those sites to keep in the dataset (so we don't have different water chem results for the same set of predictors.)
+# HOWEVER there are some misidentified COMIDs in the dataset, so these will need to be screened for each parameter. 
+
+# Make edits below if needed:
+# cal.val_chem.ref.wq <- cal.val_chem.ref.wq %>% 
+#   mutate(COMID = ifelse(MLocID == '12868-ORDEQ', -99999, COMID)) %>% 
+
+# List sites that have more than one COMID.  Randomly sample 1 site to keep.
+mult.comids <- cal.val_chem.ref.wq %>% 
+  group_by(Char_Name, COMID) %>% 
+  filter(n() > 1) %>% 
+  sample_n(1) #%>% 
+#filter(Char_Name == 'Conductivity') # Look at this per each char and double-check COMIDs make sense.
+
+# List all sites with just 1 COMID.
+single.comids <- cal.val_chem.ref.wq %>% 
+  group_by(Char_Name, COMID) %>% 
+  filter(n() == 1)
+
+# Join the previous two tables together.
+cal.val_chem.ref.wq <- rbind(mult.comids, single.comids)
+
+# Clear out intermediaries
+rm(list = c('samp_mult_dates_5plus', 'samp_mult_dates_under5', 'samp_single_dates', 'samp_dates', 'reach_mult', 'reach_single', 'mult.comids', 'single.comids'))
+
+#-----------------------------------------------------------------------------------------------------------------------------------------------------
+# CREATE CAL AND VAL DATASETS 
+#-----------------------------------------------------------------------------------------------------------------------------------------------------
+# FOR EACH CHAR
+# Calculate sample quantiles for each char by L3 Ecoregion.
+cal.val_chem.ref.wq <- cal.val_chem.ref.wq %>% 
+  group_by(Char_Name, L3Eco) %>% 
+  mutate(
+    quantile_category = case_when(
+      Result_Numeric_mod < quantile(Result_Numeric_mod, probs = 0.25) ~ "Q1",
+      Result_Numeric_mod >= quantile(Result_Numeric_mod, probs = 0.25) & Result_Numeric_mod < quantile(Result_Numeric_mod, probs = 0.50) ~ "Q2",
+      Result_Numeric_mod >= quantile(Result_Numeric_mod, probs = 0.50) & Result_Numeric_mod < quantile(Result_Numeric_mod, probs = 0.75) ~ "Q3",
+      Result_Numeric_mod >= quantile(Result_Numeric_mod, probs = 0.75) ~ "Q4")) %>% 
+  mutate(cal_val_group = paste0(quantile_category, "_", L3Eco, "_", Char_Name))
+
+set.seed(42) # If you run random functions (sample_n() in this case), this will give the same result on subsequent runs.
+# Randomly take half of samples and create CAL group.
+# Note:  Group sizes are not exactly equal. slice_sample uses 'floor' to round, which means that When specifying the proportion of rows to include 
+#   non-integer sizes are rounded down, so group a gets 0 rows.  In this case VAL has more rows than CAL.    
+
+cal_chem.ref.wq <- cal.val_chem.ref.wq %>% 
+  group_by(cal_val_group) %>% 
+  slice_sample(prop=0.8, replace = FALSE) %>% 
+  ungroup()
+
+# Take remaining samples and create VAL group  
+val_chem.ref.wq <- setdiff(cal.val_chem.ref.wq, cal_chem.ref.wq)
+
+#Label groups 
+val_chem.ref.wq <- val_chem.ref.wq %>% 
+  mutate(cal_val = 'VAL')
+cal_chem.ref.wq <- cal_chem.ref.wq %>% 
+  mutate(cal_val = 'CAL')
+
+# Combine the previous two tables.
+cal.val_chem.ref.wq <- rbind(cal_chem.ref.wq, val_chem.ref.wq)
+write_xlsx(cal.val_chem.ref.wq, path = paste0("Benchmarks//Water Chemistry//cal.val_chem.ref.wq_", Sys.Date(), ".xlsx")) 
+
+tn <- cal.val_chem.ref.wq %>%
+  filter(Char_Name == 'Nitrogen') %>% 
+  select(c(MLocID, Project1, StationDes, Lat_DD, Long_DD, SampleStartDate, Result_Numeric_mod, L2Eco, L3Eco, EcoRegion4, HUC8, ReferenceSite, cal_val, COMID)) %>%
+  mutate(TN = round(Result_Numeric_mod, 4)) %>%  
+  select(-Result_Numeric_mod)
+
+tp <- cal.val_chem.ref.wq %>%
+  filter(Char_Name == 'Total Phosphorus, mixed forms') %>% 
+  select(c(MLocID, Project1, StationDes, Lat_DD, Long_DD, SampleStartDate, Result_Numeric_mod, L2Eco, L3Eco, EcoRegion4, HUC8, ReferenceSite, cal_val, COMID)) %>%
+  mutate(TP = Result_Numeric_mod) %>% 
+  select(-Result_Numeric_mod)
+
+cond <- cal.val_chem.ref.wq %>%
+  filter(Char_Name == 'Conductivity') %>% 
+  select(c(MLocID, Project1, StationDes, Lat_DD, Long_DD, SampleStartDate, Result_Numeric_mod, L2Eco, L3Eco, EcoRegion4, HUC8, ReferenceSite, cal_val, COMID)) %>%
+  mutate(Conductivity = Result_Numeric_mod) %>% 
+  select(-Result_Numeric_mod)
+
+tss <- cal.val_chem.ref.wq %>%
+  filter(Char_Name == 'Total suspended solids') %>% 
+  select(c(MLocID, Project1, StationDes, Lat_DD, Long_DD, SampleStartDate, Result_Numeric_mod, L2Eco, L3Eco, EcoRegion4, HUC8, ReferenceSite, cal_val, COMID)) %>%
+  mutate(TSS = Result_Numeric_mod) %>% 
+  select(-Result_Numeric_mod)
+
+#write_xlsx(tp, path = paste0("Benchmarks//Water Chemistry//Total Phosphorus//totalP", Sys.Date(), ".xlsx"))
+#write_xlsx(tn, path = paste0("Benchmarks//Water Chemistry//Total Nitrogen//totalN", Sys.Date(), ".xlsx"))
+#write_xlsx(cond, path = paste0("Benchmarks//Water Chemistry//Conductivity//Conductivity_no_outliers_", Sys.Date(), ".xlsx"))
+#write_xlsx(tss, path = paste0("Benchmarks//Water Chemistry//TSS v2//TSS_no_outliers", Sys.Date(), ".xlsx")) 
+
+#-----------------------------------------------------------------------------------------------------------------------------------------------------
+# SUMMARY TABLES, FIGURES
+#-----------------------------------------------------------------------------------------------------------------------------------------------------
+#1: BY PARAMETER
+
+sum.param <- cal.val_chem.ref.wq %>%
+  group_by(Char_Name, cal_val) %>%
+  dplyr::summarise(n.Samples = n(),
+                   minDate = min(SampleStartDate),
+                   maxDate = max(SampleStartDate))
+
+view(sum.param)
+
+#2: BY PARAMETER, REFERENCE STATUS
+sum.ref <- cal.val_chem.ref.wq %>%
+  group_by(Char_Name, ReferenceSite, cal_val) %>%
+  dplyr::summarise(n.Samples = n(),
+                   minDate = min(SampleStartDate),
+                   maxDate = max(SampleStartDate))
+view(sum.ref)
+
+ggplot(sum.ref, aes(x = ReferenceSite, y = n.Samples, fill = cal_val)) +
+  geom_bar(position = "dodge", stat = "identity") +
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1)) + facet_wrap(~Char_Name)
+
+#3: BY PARAMETER, REFERENCE STATUS, AND ECOREGION LEVEL 3
+sum.eco <- cal.val_chem.ref.wq %>%
+  group_by(L3Eco, ReferenceSite, Char_Name, cal_val) %>%
+  dplyr::summarise(n.Samples = n(),
+                   minDate = min(SampleStartDate),
+                   maxDate = max(SampleStartDate))
+
+view(sum.eco)
+
+ggplot(sum.eco, aes(x = ReferenceSite, y = n.Samples, fill = cal_val)) +
+  geom_bar(position = "dodge", stat = "identity") +
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1)) + facet_wrap(~L3Eco)
+
+#4: BY YEAR AND PARAMETER
+sum.year <- cal.val_chem.ref.wq %>% 
+  group_by(Year = (year(SampleStartDate)), Char_Name) %>% 
+  dplyr::summarise(n.Samples = n())
+view(sum.year)
+
+ggplot(sum.year, aes(x = Year, y = n.Samples, fill = Char_Name)) +
+  geom_bar(position = "dodge", stat = "identity") +
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1)) +
+  xlim(1995, 2025) 
+
+#5: HOW MANY PARAMS PER SITE?
+sum.chars <- cal.val_chem.ref.wq %>% 
+  group_by(MLocID) %>% 
+  dplyr::summarise(n.chars = n_distinct(Char_Name))
+view(sum.chars)
+
+#6: SUMMARY STATS BY ECOREGION
+sum.stats <- cal.val_chem.ref.wq %>% 
+  group_by(Char_Name, L3Eco, cal_val) %>% 
+  dplyr::summarize(n.Samples = n(),
+                   mean = mean(Result_Numeric_mod),
+                   median = median(Result_Numeric_mod),
+                   min = min(Result_Numeric_mod),
+                   max = max(Result_Numeric_mod), 
+                   sd = sd(Result_Numeric_mod))
+
+view(sum.stats)
+
+#7: SUMMARY STATS BY ECOREGION AND REF STATUS
+sum.stats.ref <- cal.val_chem.ref.wq %>% 
+  group_by(L3Eco, ReferenceSite, Char_Name, cal_val) %>% 
+  dplyr::summarize(mean = mean(Result_Numeric_mod),
+                   median = median(Result_Numeric_mod),
+                   min = min(Result_Numeric_mod),
+                   max = max(Result_Numeric_mod), 
+                   sd = sd(Result_Numeric_mod),
+                   count = n())
+view(sum.stats.ref)
+
+# TSS only
+ggplot(cal.val_chem.ref.wq[cal.val_chem.ref.wq$Char_Name == 'Total suspended solids',], aes(x = Result_Numeric_mod, fill = cal_val)) +
+  geom_histogram(alpha = 0.6, position = "identity", bins = 10) + facet_wrap(~L3Eco) + scale_x_log10() +
+  labs(x = "TSS mg/L (log scale x)", y = "Count")
+
+# MAP
+
+# Single dot for each reference site with water chemistry data (site may have been sampled multiple times):
+labs <- c("Reference", "Moderately disturbed", "Most disturbed")
+gry <- c("#1d9633", "#ff9100", "#e00707")
+refpal <- colorFactor(gry, domain = cal.val_chem.ref.wq$ReferenceSite)
+
+refmap <- leaflet(data = cal.val_chem.ref.wq) %>%
+  addProviderTiles("OpenStreetMap", group = "Basic Map") %>% 
+  addProviderTiles(providers$Esri.WorldTopoMap, group = "Terrain") %>%
+  addLayersControl(
+    baseGroups = c("Basic Map", "Terrain"),
+    overlayGroups = c("REFERENCE", "MODERATELY DISTURBED", "MOST DISTURBED"),
+    options = layersControlOptions(collapsed = FALSE)) %>% 
+  setView(lng = -120.5583, lat =44.0671, zoom =6.4) %>%
+  addCircleMarkers(lng = ~Long_DD, lat = ~Lat_DD, group = ~ReferenceSite, fillColor = refpal(cal.val_chem.ref.wq$ReferenceSite), stroke = TRUE,
+                   color = "#000", weight = 0.5, fillOpacity = 2, radius = 3, 
+                   popup = paste0("<strong>", "MLocID: ","</strong>", cal.val_chem.ref.wq$MLocID, "<br>",
+                                  "<strong>", "Station Description: ", "</strong>", cal.val_chem.ref.wq$StationDes, "<br>",
+                                  "<strong>", "Level 3 Ecoregion: ", "</strong>", cal.val_chem.ref.wq$L3Eco, "<br>",
+                                  "<strong>", "Reference Status: ", "</strong>", cal.val_chem.ref.wq$ReferenceSite, "<br>")) %>% 
+  addLegend(colors = gry, labels = labs,position = "bottomright",
+            title = paste0("Sites with WQ & a reference designation<br>N = ",length(unique(cal.val_chem.ref.wq$MLocID)), " unique MLocIDs"), opacity = 1)
+refmap # Print map
+
+#-----------------------------------------------------------------------------------------------------------------------------------------------------
+# PLOTS AND MAPS BY INDIVIDUAL CHARS:
+# BOX PLOT FUNCTION
+boxp <- function(data, x, y, fill) {
+  ggplot(data, aes(x = {{x}},y = {{y}}, fill = {{fill}})) +
+    geom_boxplot(outlier.size = 0.9) +
+    facet_grid(~L3Eco, labeller = label_wrap_gen(width = 18)) +
+    labs(x = "Reference Status", y = c(paste(data$Char_Name, "(",data$Result_Unit,")"))) + #automatic axis labeling
+    #geom_hline(yintercept = data$MRLValue, linetype = "dashed", color = "red") + #MRL horizontal reference line
+    theme(axis.text.x = element_text(angle = 90, hjust = 0.95, vjust = 0.5))
+}
+
+#MAP RESULTS FUNCTION
+map_results <- function(data) {
+  leaflet() %>%
+    addProviderTiles("OpenStreetMap", group = "Basic Map") %>% 
+    addProviderTiles(providers$Esri.WorldTopoMap, group = "Terrain") %>%
+    setView(lng = -120.5583, lat =44.0671, zoom =6.4) %>%
+    addCircleMarkers(data = data, group = ~ReferenceSite, lng = ~(jitter(data$Long_DD, factor = 0.5)), 
+                     lat = ~jitter(data$Lat_DD, 0.5), fillColor = pal(data$Result_Numeric_mod), stroke = TRUE,
+                     color = "#000", weight = 0.5, fillOpacity = 2, radius = 3, 
+                     popup = paste0("<strong>", "MLocID: ","</strong>", data$MLocID, "<br>",
+                                    "<strong>", "Station Description: ", "</strong>", data$StationDes, "<br>",
+                                    "<strong>", "Project: ", "</strong>", data$Project1, "<br>",
+                                    "<strong>", "Level 3 Ecoregion: ", "</strong>", data$L3Eco, "<br>",
+                                    "<strong>", "Reference Status: ", "</strong>", data$ReferenceSite, "<br>",
+                                    "<strong>", data$Char_Name, ": ", "</strong>", data$Result_Numeric_mod, " ", data$Result_Unit))  %>% 
+    addLayersControl(
+      baseGroups = c("Basic Map", "Terrain"),
+      overlayGroups = c("REFERENCE", "MODERATELY DISTURBED", "MOST DISTURBED"),
+      options = layersControlOptions(collapsed = FALSE)) %>% 
+    addLegend(pal = pal,values = data$Result_Numeric_mod[data$Result_Numeric_mod <= (quantile(data$Result_Numeric_mod, 0.75) + 1.5 * 
+                                                                                       IQR(data$Result_Numeric_mod))], position = "bottomright" ,title = paste0(data$Char_Name[1], " (" , data$Result_Unit[1], ")"))
+}
+
+# Note for maps:  Grey circle = high outlier (beyond Q3 + 1.5IQR).
+#-----------------------------------------------------------------------------------------------------------------------------------------------------
+# AMMONIA (Plot = y axis log scaled.  Map = High outliers plot as grey circles.)
+NH3 <- subset(cal.val_chem.ref.wq, cal.val_chem.ref.wq$Char_Name == "Ammonia")
+boxp(NH3, ReferenceSite, Result_Numeric_mod, cal_val) +scale_y_log10() +labs(subtitle = '* log scale y-axis')
+
+pal <- colorNumeric(palette = "Oranges",
+                    domain = c(0, (quantile(NH3$Result_Numeric_mod, 0.75)) + 1.5 * IQR(NH3$Result_Numeric_mod)))
+map_results(NH3) 
+
+# CHLORIDE (Plot = y axis log scaled.  Map = High outliers plot as grey circles.)
+chlor <- subset(cal.val_chem.ref.wq, cal.val_chem.ref.wq$Char_Name == "Chloride")
+boxp(chlor, ReferenceSite, Result_Numeric_mod, cal_val) +scale_y_log10() +labs(subtitle = '* log scale y-axis')
+
+pal <- colorNumeric(palette = "PuBu",
+                    domain = c(0, (quantile(chlor$Result_Numeric_mod, 0.75)) + 1.5 * IQR(chlor$Result_Numeric_mod)))
+map_results(chlor) 
+
+# CONDUCTIVITY (Plot = y axis log scaled.  Map = High outliers plot as grey circles.)
+cond <- subset(cal.val_chem.ref.wq, cal.val_chem.ref.wq$Char_Name == "Conductivity")
+boxp(cond, ReferenceSite, Result_Numeric_mod, cal_val) +scale_y_log10() +labs(subtitle = '* log scale y-axis')
+
+pal <- colorNumeric(palette = "Greens", 
+                    domain = c(0, (quantile(cond$Result_Numeric_mod, 0.75)) + 1.5 * IQR(cond$Result_Numeric_mod)))
+map_results(cond) 
+
+# DO mg
+DO_mg <- subset(cal.val_chem.ref.wq, cal.val_chem.ref.wq$Char_Name == "Dissolved oxygen (DO)")
+boxp(DO_mg, ReferenceSite, Result_Numeric_mod, cal_val) 
+
+pal <- colorNumeric(palette = "Purples", domain = NULL) 
+map_results(DO_mg) 
+
+# DO percent
+DO_sat <- subset(cal.val_chem.ref.wq, cal.val_chem.ref.wq$Char_Name == "Dissolved oxygen saturation")
+boxp(DO_sat, ReferenceSite, Result_Numeric_mod, cal_val) 
+
+pal <- colorNumeric(palette = "BuPu", domain =  NULL )
+map_results(DO_sat) 
+
+# SULFATE (Plot = y axis log scaled.  Map = High outliers plot as grey circles.)
+SO4 <- subset(cal.val_chem.ref.wq, cal.val_chem.ref.wq$Char_Name == "Sulfate")
+boxp(SO4, ReferenceSite, Result_Numeric_mod, cal_val) +scale_y_log10() +labs(subtitle = '* log scale y-axis')
+
+pal <- colorNumeric(palette = "Oranges", 
+                    domain = c(0, (quantile(SO4$Result_Numeric_mod, 0.75)) + 1.5 * IQR(SO4$Result_Numeric_mod)))
+map_results(SO4) 
+
+# TOTAL NITROGEN (Plot = y axis log scaled.  Map = High outliers plot as grey circles.)
+TN <- subset(cal.val_chem.ref.wq, cal.val_chem.ref.wq$Char_Name == "Nitrogen")
+boxp(TN, ReferenceSite, Result_Numeric_mod, cal_val) +scale_y_log10() +labs(subtitle = '* log scale y-axis')
+
+pal <- colorNumeric(palette = "Greens", domain = c(0, (quantile(TN$Result_Numeric_mod, 0.75)) + 1.5 * IQR(TN$Result_Numeric_mod)))
+map_results(TN) 
+
+# pH
+pH <- subset(cal.val_chem.ref.wq, cal.val_chem.ref.wq$Char_Name == 'pH')
+boxp(pH, ReferenceSite, Result_Numeric_mod, cal_val)
+
+pal <- colorNumeric(palette = "RdYlBu", domain = NULL)
+map_results(pH) 
+
+# TOTAL PHOSPHORUS (Plot = y axis log scaled.  Map = High outliers plot as grey circles.)
+TP <- subset(cal.val_chem.ref.wq, cal.val_chem.ref.wq$Char_Name == "Total Phosphorus, mixed forms")
+boxp(TP, ReferenceSite, Result_Numeric_mod, cal_val) +scale_y_log10() +labs(subtitle = '* log scale y-axis')
+
+pal <- colorNumeric(palette = "Reds", domain = c(0, (quantile(TP$Result_Numeric_mod, 0.75)) + 1.5 * IQR(TP$Result_Numeric_mod)))
+map_results(TP) 
+
+# TEMPERATURE
+Temp <- subset(cal.val_chem.ref.wq, cal.val_chem.ref.wq$Char_Name == "Temperature, water")
+boxp(Temp, ReferenceSite, Result_Numeric_mod, cal_val) 
+
+pal <- colorNumeric(palette = "Blues", domain = NULL)
+map_results(Temp) 
+
+# TOTAL SOLIDS (Plot = y axis log scaled.  Map = High outliers plot as grey circles.)
+ts <- subset(cal.val_chem.ref.wq, cal.val_chem.ref.wq$Char_Name == "Total solids")
+boxp(ts, ReferenceSite, Result_Numeric_mod, cal_val) +scale_y_log10() +labs(subtitle = '* log scale y-axis')
+
+pal <- colorNumeric(palette = "RdPu",
+                    domain = c(0, (quantile(ts$Result_Numeric_mod, 0.75)) + 1.5 * IQR(ts$Result_Numeric_mod)))
+map_results(ts)
+
+# TSS (Plot = y axis log scaled.  Map = High outliers plot as grey circles.)
+tss <- subset(cal.val_chem.ref.wq, cal.val_chem.ref.wq$Char_Name == "Total suspended solids")
+boxp(tss, ReferenceSite, Result_Numeric_mod, cal_val) +scale_y_log10() +labs(subtitle = '* log scale y-axis')
+
+pal <- colorNumeric(palette = "PuRd",
+                    domain = c(0, (quantile(tss$Result_Numeric_mod, 0.75)) + 1.5 * IQR(tss$Result_Numeric_mod)))
+map_results(tss)
+
+# TURBIDITY (field) (Plot = y axis log scaled.  Map = High outliers plot as grey circles.)
+turb <- subset(cal.val_chem.ref.wq, cal.val_chem.ref.wq$Char_Name == "Turbidity Field")
+boxp(turb, ReferenceSite, Result_Numeric_mod, cal_val) +scale_y_log10() +labs(subtitle = '* log scale y-axis')
+
+pal <- colorNumeric(palette = "YlOrBr", 
+                    domain = c(0, (quantile(turb$Result_Numeric_mod, 0.75)) + 1.5 * IQR(turb$Result_Numeric_mod)))
+map_results(turb) 
+
+
+#   _   _                           _ 
+#  | | | |                         | |
+#  | |_| |__   ___    ___ _ __   __| |
+#  | __| '_ \ / _ \  / _ \ '_ \ / _` |
+#  | |_| | | |  __/ |  __/ | | | (_| |
+#  \__|_| |_|\___|  \___|_| |_|\__,_|
+
+
+# #-----------------------------------------------------------------------------------------
+# #    ,-. ,-. ,-. .  , ,-. . . ,-. ,-. ,-| 
+# #    | | |   ,-| | /  |-' | | ,-| |   | | 
+# #    `-| '   `-^ `'   `-' `-| `-^ '   `-^ 
+# #     ,|                   /|             
+# #    `'                  `-'            
+
+# #!!!!!!!!!!!!!!<code>
+# # #Snippet from Lesley. Filter out bug samples based on Bio_Intent column.
+# # chem.no_bio <- chem.all_ref %>% 
+# #   filter(!Bio_Intent %in% c("Population Census","Species Density")) # 1327 unique MLocIDs with no bug data.
+# # 
+# # chem.bio_only <- chem.all_ref %>% 
+# #   filter(Bio_Intent %in% c("Population Census", "Species Density"))
+
+# #-----------------------------------------------------------------------------------------------------------------------------------------------------
+# #IDENTIFY STATIONS FROM OUR REFERENCE SCREENS THAT DON'T HAVE WATER CHEMISTRY DATA IN AWQMS
+# #Reveals where additional data collections might be warranted
+# #-----------------------------------------------------------------------------------------------------------------------------------------------------
+# #1: CREATE TABLE CONTAINING SITES WITH NO CHEMISTRY DATA
+# nochem <- anti_join(ref_stations, chem.all_ref, by = "MLocID") # All rows from ref_stations with no match in chem.no_bio
+# 
+# #2: OPTIONAL - WRITE TO EXCEL FOR FURTHER EXAMINATION
+# #write_xlsx(nochem, path = "Benchmarks/Water Chemistry/SitesMissingChemData.xlsx")
+# 
+# #   #3: SUMMARIZE SITES BY OWNER, REF STATUS, AND ECOREGION  # needs work
+# # nochemsum <- nochem %>% 
+# #   group_by(OrgID, ReferenceSite, EcoRegion3) %>% 
+# #   summarise(n = n())
+# # 
+# 
+# #We are opting NOT to include chem data from nearby sites. (How close? up or downstream? land use changes? tribs? - hard to justify) SB/AT August 2025
+# 
+# 
+#-----------------------------------------------------------------------------------------------------------------------------------------------------
+# SUMMARY BOXPLOTS / MAPS
+#-----------------------------------------------------------------------------------------------------------------------------------------------------
+# Boxplot of each parameter by Ref Status and L3Ecoregion.
+# Needs work, SYB to come back to this.
+# chem.ref.wq %>% 
+#   group_by(Char_Name, Result_Unit) %>% 
+#   group_map(
+#     .f = ~ ggplot(.x, aes(x = ReferenceSite, y = Result_Numeric_mod)) +
+#       geom_boxplot() +
+#       facet_grid(~L3Eco, scales = "free") +
+#       labs(x = "Reference Status", y = paste0(.y$Char_Name, " (", .y$Result_Unit, ")")) +
+#       theme(axis.text.x = element_text(angle = 90, hjust = 0.95, vjust = 0.5))
+#   )
+
+
+#1  ONLY SITES THAT HAVE BUG SAMPLES
+# bugs_sites  <- chem.all_ref %>%
+#   filter(Bio_Intent %in% c("Population Census", "Species Density")) %>%
+#   select(MLocID)
+# 
+# bugs_only <- semi_join(chem.ref.wq, bugs_sites, by = 'MLocID')
+# 
+# chem.ref.wq <- bugs_only # Turn this back into chem.ref.wq so you can run everything below here.
+
+# #-----------------------------------------------------------------------------------------------------------------------------------------------------
+# # SUMMARY TABLES - for all samples, including dupe reachcode and n()>1
+# #-----------------------------------------------------------------------------------------------------------------------------------------------------
+# #SUMMARIZE PARAMETERS AND DATES FOR EACH STATION
+# #Know for each site which parameters were collected and when (min/max date)
+# #Don't want to develop a parameter benchmark if bad geographic coverage
+# #Look in bug metrics code in BiomonR for examples of Tidy ways.
+# 
+# #1: BY PARAMETER
+# sum.param <- chem.ref.wq %>%
+#   group_by(Char_Name) %>%
+#   summarise(n.Samples = n(),
+#             minDate = min(SampleStartDate),
+#             maxDate = max(SampleStartDate))
+# 
+# view(sum.param)
+# 
+# #2: BY SITE AND PARAMETER
+# sum.site <- chem.ref.wq %>%
+#   group_by(MLocID, StationDes, Char_Name, ReferenceSite) %>%
+#   summarise(n.Samples = n(),
+#             minDate = min(SampleStartDate),
+#             maxDate = max(SampleStartDate))
+# 
+# #3: BY PARAMETER, REFERENCE STATUS
+# sum.ref <- chem.ref.wq %>%
+#   group_by(Char_Name, ReferenceSite) %>%
+#   summarise(n.Samples = n(),
+#             minDate = min(SampleStartDate),
+#             maxDate = max(SampleStartDate))
+# view(sum.ref)
+# 
+# ggplot(sum.ref, aes(fill = ReferenceSite, x = Char_Name, y = n.Samples)) +
+#   geom_col(position = "dodge") +
+#   theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1))
+# 
+# 
+# #4: BY PARAMETER, REFERENCE STATUS, AND ECOREGION LEVEL 3
+# sum.eco <- chem.ref.wq %>%
+#   group_by(L3Eco, ReferenceSite, Char_Name) %>%
+#   summarise(n.Samples = n(),
+#             minDate = min(SampleStartDate),
+#             maxDate = max(SampleStartDate))
+# 
+# view(sum.eco)
+# 
+# #5: BY YEAR AND PARAMETER
+# sum.year <- chem.ref.wq %>% 
+#   group_by(Year = (year(SampleStartDate)), Char_Name) %>% 
+#   summarise(n.Samples = n())
+# view(sum.year)
+# 
+# ggplot(sum.year, aes(x = Year, y = n.Samples, fill = Char_Name)) +
+#   geom_bar(position = "dodge", stat = "identity") +
+#   theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1)) +
+#   xlim(1990, 2025) # There are some before 1990, but only a handful and they make the plot unreadable.
+# # Q: What happened to other sample types after 2010??
+# 
+# #6: HOW MANY TIMES WAS A SITE VISITED?
+# sum.visits <- chem.ref.wq %>% 
+#   group_by(MLocID) %>% 
+#   summarise(num_visits = n_distinct(SampleStartDate))
+# view(sum.visits)
+# 
+# #7: HOW MANY PARAMS PER SITE?
+# sum.chars <- chem.ref.wq %>% 
+#   group_by(MLocID) %>% 
+#   summarise(n.chars = n_distinct(Char_Name))
+# view(sum.chars)
+# 
+# #8: SUMMARY STATS BY ECOREGION
+# sum.stats <- chem.ref.wq %>% 
+#   group_by(L3Eco, Char_Name) %>% 
+#   summarize(mean = mean(Result_Numeric_mod),
+#             median = median(Result_Numeric_mod),
+#             min = min(Result_Numeric_mod),
+#             max = max(Result_Numeric_mod), 
+#             sd = sd(Result_Numeric_mod),
+#             count = n())
+# view(sum.stats)
+# 
+# #9: SUMMARY STATS BY ECOREGION AND REF STATUS
+# sum.stats.ref <- chem.ref.wq %>% 
+#   group_by(L3Eco, ReferenceSite, Char_Name) %>% 
+#   summarize(mean = mean(Result_Numeric_mod),
+#             median = median(Result_Numeric_mod),
+#             min = min(Result_Numeric_mod),
+#             max = max(Result_Numeric_mod), 
+#             sd = sd(Result_Numeric_mod),
+#             count = n())
+# view(sum.stats.ref)
+# 
+# # Export to Excel if wanting to explore more via data filters
+# #write.xlsx(sum.eco, file = "Benchmarks/Water Chemistry/summary_by_param_eco.xlsx")
+# 
+# # MAP
+# 
+# # Single dot for each reference site with water chemistry data (site may have been sampled multiple times):
+# labs <- c("Reference", "Moderately disturbed", "Most disturbed")
+# gry <- c("#1d9633", "#ff9100", "#e00707")
+# refpal <- colorFactor(gry, domain = chem.ref.wq$ReferenceSite)
+# 
+# refmap <- leaflet(data = chem.ref.wq) %>%
+#   addProviderTiles("OpenStreetMap", group = "Basic Map") %>% 
+#   addProviderTiles(providers$Esri.WorldTopoMap, group = "Terrain") %>%
+#   addLayersControl(
+#     baseGroups = c("Basic Map", "Terrain"),
+#     options = layersControlOptions(collapsed = FALSE)) %>% 
+#   setView(lng = -120.5583, lat =44.0671, zoom =6.4) %>%
+#   addCircleMarkers(lng = ~Long_DD, lat = ~Lat_DD, fillColor = refpal(chem.ref.wq$ReferenceSite), stroke = TRUE,
+#                    color = "#000", weight = 0.5, fillOpacity = 2, radius = 3, 
+#                    popup = paste0("<strong>", "MLocID: ","</strong>", chem.ref.wq$MLocID, "<br>",
+#                                   "<strong>", "Station Description: ", "</strong>", chem.ref.wq$StationDes, "<br>",
+#                                   "<strong>", "Level 3 Ecoregion: ", "</strong>", chem.ref.wq$L3Eco, "<br>",
+#                                   "<strong>", "Reference Status: ", "</strong>", chem.ref.wq$ReferenceSite, "<br>")) %>% 
+#   addLegend(colors = gry, labels = labs,position = "bottomright",
+#             title = paste0("Sites with WQ & a reference designation<br>N = ",length(unique(chem.ref.wq$MLocID)), " unique MLocIDs"), opacity = 1)
+# refmap # Print map
+# 
+# #-----------------------------------------------------------------------------------------------------------------------------------------------------
+# # PLOTS AND MAPS BY INDIVIDUAL CHARS:
+# # BOX PLOT FUNCTION
+# boxp <- function(data, x, y) {
+#   ggplot(data, aes(x = {{x}},y = {{y}})) +
+#     geom_boxplot(outlier.size = 0.9) +
+#     facet_grid(~L3Eco, labeller = label_wrap_gen(width = 18)) +
+#     labs(x = "Reference Status", y = c(paste(data$Char_Name, "(",data$Result_Unit,")"))) + #automatic axis labeling
+#     #geom_hline(yintercept = data$MRLValue, linetype = "dashed", color = "red") + #MRL horizontal reference line
+#     theme(axis.text.x = element_text(angle = 90, hjust = 0.95, vjust = 0.5))
+# }
+# 
+# #MAP RESULTS FUNCTION
+# map_results <- function(data) {
+#   leaflet() %>%
+#     addProviderTiles("OpenStreetMap", group = "Basic Map") %>% 
+#     addProviderTiles(providers$Esri.WorldTopoMap, group = "Terrain") %>%
+#     setView(lng = -120.5583, lat =44.0671, zoom =6.4) %>%
+#     addCircleMarkers(data = data, group = ~ReferenceSite, lng = ~(jitter(data$Long_DD, factor = 0.5)), 
+#                      lat = ~jitter(data$Lat_DD, 0.5), fillColor = pal(data$Result_Numeric_mod), stroke = TRUE,
+#                      color = "#000", weight = 0.5, fillOpacity = 2, radius = 3, 
+#                      popup = paste0("<strong>", "MLocID: ","</strong>", data$MLocID, "<br>",
+#                                     "<strong>", "Station Description: ", "</strong>", data$StationDes, "<br>",
+#                                     "<strong>", "Project: ", "</strong>", data$Project1, "<br>",
+#                                     "<strong>", "Level 3 Ecoregion: ", "</strong>", data$L3Eco, "<br>",
+#                                     "<strong>", "Reference Status: ", "</strong>", data$ReferenceSite, "<br>",
+#                                     "<strong>", data$Char_Name, ": ", "</strong>", data$Result_Numeric_mod, " ", data$Result_Unit))  %>% 
+#     addLayersControl(
+#       baseGroups = c("Basic Map", "Terrain"),
+#       overlayGroups = c("REFERENCE", "MODERATELY DISTURBED", "MOST DISTURBED"),
+#       options = layersControlOptions(collapsed = FALSE)) %>% 
+#     addLegend(pal = pal,values = data$Result_Numeric_mod[data$Result_Numeric_mod <= (quantile(data$Result_Numeric_mod, 0.75) + 1.5 * 
+#                                                                                        IQR(data$Result_Numeric_mod))], position = "bottomright" ,title = paste0(data$Char_Name[1], " (" , data$Result_Unit[1], ")"))
+# }
+# 
+# # Note for maps:  Grey circle = high outlier (beyond Q3 + 1.5IQR).
+# #-----------------------------------------------------------------------------------------------------------------------------------------------------
+# # AMMONIA (Plot = y axis log scaled.  Map = High outliers plot as grey circles.)
+# NH3 <- subset(chem.ref.wq, chem.ref.wq$Char_Name == "Ammonia")
+# boxp(NH3, ReferenceSite, Result_Numeric_mod) +scale_y_log10() +labs(subtitle = '* log scale y-axis')
+# 
+# pal <- colorNumeric(palette = "Oranges",
+#                     domain = c(0, (quantile(NH3$Result_Numeric_mod, 0.75)) + 1.5 * IQR(NH3$Result_Numeric_mod)))
+# map_results(NH3) 
+# 
+# # CHLORIDE (Plot = y axis log scaled.  Map = High outliers plot as grey circles.)
+# chlor <- subset(chem.ref.wq, chem.ref.wq$Char_Name == "Chloride")
+# boxp(chlor, ReferenceSite, Result_Numeric_mod) +scale_y_log10() +labs(subtitle = '* log scale y-axis')
+# 
+# pal <- colorNumeric(palette = "PuBu",
+#                     domain = c(0, (quantile(chlor$Result_Numeric_mod, 0.75)) + 1.5 * IQR(chlor$Result_Numeric_mod)))
+# map_results(chlor) 
+# 
+# # CONDUCTIVITY (Plot = y axis log scaled.  Map = High outliers plot as grey circles.)
+# cond <- subset(chem.ref.wq, chem.ref.wq$Char_Name == "Conductivity")
+# boxp(cond, ReferenceSite, Result_Numeric_mod) +scale_y_log10() +labs(subtitle = '* log scale y-axis')
+# 
+# pal <- colorNumeric(palette = "Greens", 
+#                     domain = c(0, (quantile(cond$Result_Numeric_mod, 0.75)) + 1.5 * IQR(cond$Result_Numeric_mod)))
+# map_results(cond) 
+# 
+# # DO mg
+# DO_mg <- subset(chem.ref.wq, chem.ref.wq$Char_Name == "Dissolved oxygen (DO)")
+# boxp(DO_mg, ReferenceSite, Result_Numeric_mod) 
+# 
+# pal <- colorNumeric(palette = "Purples", domain = NULL) 
+# map_results(DO_mg) 
+# 
+# # DO percent
+# DO_sat <- subset(chem.ref.wq, chem.ref.wq$Char_Name == "Dissolved oxygen saturation")
+# boxp(DO_sat, ReferenceSite, Result_Numeric_mod) 
+# 
+# pal <- colorNumeric(palette = "BuPu", domain =  NULL )
+# map_results(DO_sat) 
+# 
+# # SULFATE (Plot = y axis log scaled.  Map = High outliers plot as grey circles.)
+# SO4 <- subset(chem.ref.wq, chem.ref.wq$Char_Name == "Sulfate")
+# boxp(SO4, ReferenceSite, Result_Numeric_mod) +scale_y_log10() +labs(subtitle = '* log scale y-axis')
+# 
+# pal <- colorNumeric(palette = "Oranges", 
+#                     domain = c(0, (quantile(SO4$Result_Numeric_mod, 0.75)) + 1.5 * IQR(SO4$Result_Numeric_mod)))
+# map_results(SO4) 
+# 
+# # TOTAL NITROGEN (Plot = y axis log scaled.  Map = High outliers plot as grey circles.)
+# TN <- subset(chem.ref.wq, chem.ref.wq$Char_Name == "Nitrogen")
+# boxp(TN, ReferenceSite, Result_Numeric_mod) +scale_y_log10() +labs(subtitle = '* log scale y-axis')
+# 
+# pal <- colorNumeric(palette = "Greens", domain = c(0, (quantile(TN$Result_Numeric_mod, 0.75)) + 1.5 * IQR(TN$Result_Numeric_mod)))
+# map_results(TN) 
+# 
+# # pH
+# pH <- subset(chem.ref.wq, chem.ref.wq$Char_Name == 'pH')
+# boxp(pH, ReferenceSite, Result_Numeric_mod)
+# 
+# pal <- colorNumeric(palette = "RdYlBu", domain = NULL)
+# map_results(pH) 
+# 
+# # TOTAL PHOSPHORUS (Plot = y axis log scaled.  Map = High outliers plot as grey circles.)
+# TP <- subset(chem.ref.wq, chem.ref.wq$Char_Name == "Total Phosphorus, mixed forms")
+# boxp(TP, ReferenceSite, Result_Numeric_mod) +scale_y_log10() +labs(subtitle = '* log scale y-axis')
+# 
+# pal <- colorNumeric(palette = "Reds", domain = c(0, (quantile(TP$Result_Numeric_mod, 0.75)) + 1.5 * IQR(TP$Result_Numeric_mod)))
+# map_results(TP) 
+# 
+# # TEMPERATURE
+# Temp <- subset(chem.ref.wq, chem.ref.wq$Char_Name == "Temperature, water")
+# boxp(Temp, ReferenceSite, Result_Numeric_mod) 
+# 
+# pal <- colorNumeric(palette = "Blues", domain = NULL)
+# map_results(Temp) 
+# 
+# # TOTAL SOLIDS (Plot = y axis log scaled.  Map = High outliers plot as grey circles.)
+# ts <- subset(chem.ref.wq, chem.ref.wq$Char_Name == "Total solids")
+# boxp(ts, ReferenceSite, Result_Numeric_mod) +scale_y_log10() +labs(subtitle = '* log scale y-axis')
+# 
+# pal <- colorNumeric(palette = "RdPu",
+#                     domain = c(0, (quantile(ts$Result_Numeric_mod, 0.75)) + 1.5 * IQR(ts$Result_Numeric_mod)))
+# map_results(ts)
+# 
+# # TSS (Plot = y axis log scaled.  Map = High outliers plot as grey circles.)
+# tss <- subset(chem.ref.wq, chem.ref.wq$Char_Name == "Total suspended solids")
+# boxp(tss, ReferenceSite, Result_Numeric_mod) +scale_y_log10() +labs(subtitle = '* log scale y-axis')
+# 
+# pal <- colorNumeric(palette = "PuRd",
+#                     domain = c(0, (quantile(tss$Result_Numeric_mod, 0.75)) + 1.5 * IQR(tss$Result_Numeric_mod)))
+# map_results(tss)
+# 
+# # TURBIDITY (field) (Plot = y axis log scaled.  Map = High outliers plot as grey circles.)
+# turb <- subset(chem.ref.wq, chem.ref.wq$Char_Name == "Turbidity Field")
+# boxp(turb, ReferenceSite, Result_Numeric_mod) +scale_y_log10() +labs(subtitle = '* log scale y-axis')
+# 
+# pal <- colorNumeric(palette = "YlOrBr", 
+#                     domain = c(0, (quantile(turb$Result_Numeric_mod, 0.75)) + 1.5 * IQR(turb$Result_Numeric_mod)))
+# # map_results(turb) 
+
+
+
+# Export to Excel if wanting to explore more via data filters
+#write.xlsx(sum.eco, file = "Benchmarks/Water Chemistry/summary_by_param_eco.xlsx")

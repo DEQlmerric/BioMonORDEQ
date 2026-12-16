@@ -732,10 +732,14 @@ print(paste0('Scaled OOB RMSE = ' , round(red10_oob.rmse.scaled*100,2), "%"))
 #red10$err.rate
 
 # VIP
-plot(red10, plots.one.page=FALSE)
+# plot(red10, plots.one.page=FALSE)
 red10_vimp <- sort(red10$importance, decreasing = TRUE)[1:20]
-par(mar=c(5,7,4,1)+.1)
-barplot(red10_vimp, horiz = TRUE, cex.names = 0.5, las = 1, main = paste0("TSS Reduced (", nred, " variables) model VIMP"))
+# par(mar=c(5,7,4,1)+.1)
+# barplot(red10_vimp, horiz = TRUE, cex.names = 0.5, las = 1, main = paste0("TSS Reduced (", nred, " variables) model VIMP"))
+
+# Formatted for presentation
+par(mar = c(5.1, 11, 4.1, 2.1))
+barplot(rev(full_vimp[1:10]), horiz = TRUE, cex.names = 1, cex.axis = 1, las = 1)
 
 #print(vimp(red10)$importance)
 
@@ -1160,7 +1164,7 @@ map_function(ref_map)
 
 ```{r,include = TRUE, echo = FALSE, warning=FALSE, fig.dim = c(11, 7)}
 # Construct a dataframe of predictions to compare
-boxplot_preds <- data.frame(MLocID = red10_map$MLocID, StationDes = red10_map$StationDes, Obs = red10_map$obs, Pred_reduced = red10_map$pred, L3Eco = as.character(red10_map$L3Eco),Pred_adj = red10_map_no.hi$pred, Ref = red10_map$ReferenceSite, Pred_full = full_map$pred)
+boxplot_preds <- data.frame(MLocID = red10_map$MLocID, StationDes = red10_map$StationDes, Obs = red10_map$obs, Pred_reduced = red10_map$pred, L3Eco = as.character(red10_map$L3Eco),Pred_adj = red10_map_no.hi$pred, Ref = red10_map$ReferenceSite,Pred_full = full_map$pred)
 
 boxplot_ref<- ref_map %>%
   select(MLocID, Pred_ref = pred, Obs_ref_only = obs)
@@ -1168,7 +1172,7 @@ boxplot_ref<- ref_map %>%
 boxplot_combo <- left_join(boxplot_preds, boxplot_ref, by="MLocID")
 
 boxplot_df <- gather(boxplot_combo, key = "Model", value = "Prediction", Pred_reduced, Pred_adj, Pred_ref, Pred_full, Obs, Obs_ref_only)
-boxplot_df$Model <- factor(boxplot_df$Model, levels = c("Obs_ref_only", "Pred_ref", "Pred_adj","Pred_reduced","Pred_full", "Obs"))
+boxplot_df$Model <- factor(boxplot_df$Model, levels = c("Obs", "Pred_full", "Pred_reduced", "Pred_adj", "Pred_ref", "Obs_ref_only"))
 boxplot_df$L3Eco <- factor(boxplot_df$L3Eco, levels = c("Coast Range", "Willamette Valley", "Klamath Mountains", "Cascades", "Eastern Cascades Slopes and Foothills", "Columbia Plateau","Blue Mountains", "Northern Basin and Range", "Snake River Plain"))
 
 # Clean out environment
@@ -1176,19 +1180,26 @@ rm=(c("boxplot_preds", "boxplot_ref", "boxplot_combo"))
 
 ggplot(boxplot_df, aes(x = L3Eco, y = Prediction, fill = Model)) + 
   geom_boxplot() +
-  scale_fill_brewer(palette = "Set1") +
+  scale_fill_brewer(palette = "Set1",  direction = -1) +
   guides(x = guide_axis(angle = 45)) +
   scale_y_log10() +
-  theme_bw(base_size=14) + ylab(paste("TSS (mg/L)")) +
+  theme_bw(base_size=14) + ylab("TSS (mg/L)") +
    stat_summary(
     fun.data = function(x) data.frame(y = median(x), label = length(x)),
     geom = "text",
     position = position_dodge(width = 0.75),
-    vjust = -0.5,
+    vjust = -0.5, 
     size = 2.5
   )
 
-# Ignore warning for 621 rows removed - these are NAs in the Pred_ref column.
+# same plot as above formatted for presentation
+
+ggplot(boxplot_df %>% filter(L3Eco != "Snake River Plain" & Model != "Obs_ref_only"), aes(x = L3Eco, y = Prediction, fill = Model)) + 
+  geom_boxplot() +
+  scale_fill_manual(values = rev(brewer.pal(6, "Set1")[2:6]),  labels = c("Observed", "Full Model", "Reduced Model", "Reference-Adjusted Model", "Reference-Only Model")) +
+  guides(x = guide_axis(angle = 45)) +
+  scale_y_log10() +
+  theme_bw(base_size=22) + ylab("TSS (mg/L)") + xlab("Level III Ecoregion") 
 ```
 
 #### Compare reduced model (adjusted and unadjusted) by ref status
@@ -1208,6 +1219,15 @@ ggplot(boxplot_df %>% filter(Model != "Obs_ref_only"), aes(x = Ref, y = Predicti
     vjust = -0.5,
     size = 2.5
   )
+
+# Same plot as above formatted for presentation
+ggplot(boxplot_df %>% filter(Model != "Obs_ref_only"), aes(x = Ref, y = Prediction, fill = Model)) + 
+  geom_boxplot() +
+  scale_fill_manual(values = rev(brewer.pal(6, "Set1")[2:6]),  labels = c("Observed", "Full Model", "Reduced Model", "Reference-Adjusted Model", "Reference Only Model"), guide = "none") +
+  guides(x = guide_axis(angle = 45)) +
+  scale_y_log10() +
+  theme_bw(base_size=20) + ylab("TSS (mg/L)") + xlab("Reference Status") 
+# Ignore warning for rows removed - these are NAs in the Pred_ref column.
 # Ignore warning for rows removed - these are NAs in the Pred_ref column.
 ```
 

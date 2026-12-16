@@ -337,6 +337,15 @@ theme(axis.text.x = element_text(angle = 45, vjust = 1, hjust = 1)) +
 labs(y = "TP") +
 geom_jitter(color="gray50", size=0.85, alpha=0.8) 
 
+# Same plot formatted for presentation
+# ggplot(TP, aes(x=L3Eco, y = exp(logTP))) + 
+# geom_boxplot() +
+# scale_y_log10() +
+# theme_bw(base_size = 24) +
+# theme(axis.text.x = element_text(angle = 45, vjust = 1, hjust = 1)) +
+# labs(y = "Total P (mg/L)", y = "Level III Ecoregion") +
+# geom_jitter(color="gray50", size=0.85, alpha=0.8) 
+
 # 8/13/26 try dropping L2Eco and L3Eco from predictors
 TP <- TP %>% 
   select(-c(L2Eco, L3Eco))
@@ -381,10 +390,14 @@ print(paste0('Scaled OOB RMSE = ' , round(full_oob.rmse.scaled*100,2), "%"))
 #full$err.rate
 
 # VIP
-plot(full, plots.one.page=FALSE)
+# plot(full, plots.one.page=FALSE)
 full_vimp <- sort(full$importance, decreasing = TRUE)[1:20]
-par(mar=c(5,8.5,4,1)+.1)
-barplot(full_vimp, horiz = TRUE, cex.names = 0.5, las = 1, main = "TP Full model VIMP")
+# par(mar=c(5,8.5,4,1)+.1)
+# barplot(full_vimp, horiz = TRUE, cex.names = 0.5, las = 1, main = "TP Full model VIMP")
+
+# Formatted for presentation
+par(mar = c(5.1, 11, 4.1, 2.1))
+barplot(rev(full_vimp[1:20]), horiz = TRUE, cex.names = 1, cex.axis = 1, las = 1)
 
 #print(vimp(full)$importance)
 
@@ -748,10 +761,14 @@ print(paste0('Scaled OOB RMSE = ' , round(red14_oob.rmse.scaled*100,2), "%"))
 #red14$err.rate
 
 # VIP
-plot(red14, plots.one.page=FALSE)
-red14_vimp <- sort(red14$importance, decreasing = TRUE)[1:20]
-par(mar=c(5,7,4,1)+.1)
-barplot(red14_vimp, horiz = TRUE, cex.names = 0.5, las = 1, main = "TP Reduced (12 variables) model VIMP")
+# plot(red14, plots.one.page=FALSE)
+red14_vimp <- sort(red14$importance, decreasing = TRUE)[1:14]
+# par(mar=c(5,7,4,1)+.1)
+# barplot(red14_vimp, horiz = TRUE, cex.names = 0.5, las = 1, main = "TP Reduced (12 variables) model VIMP")
+
+# Formatted for presentation
+par(mar = c(5.1, 11, 4.1, 2.1))
+barplot(rev(red14_vimp[1:14]), horiz = TRUE, cex.names = 1, cex.axis = 1, las = 1)
 
 #print(vimp(red14)$importance)
 
@@ -949,7 +966,7 @@ map_function(red14_map_no.hi)
 # Top importance vars
 red14_partialplots <- plot.variable(red14, xvar.names = c(names(red14_vimp[1:8])), partial = TRUE, plots.one.page = TRUE)
 
-red14_partialplots2 <- plot.variable(red14, xvar.names = c(names(red14_vimp[9:12])), partial = TRUE, plots.one.page = TRUE)
+red14_partialplots2 <- plot.variable(red14, xvar.names = c(names(red14_vimp[9:14])), partial = TRUE, plots.one.page = TRUE)
 
 # Human-influenced vars
 red14_partialplots_hi <- plot.variable(red14, xvar.names = c("RDDENSWS", "PESTIC1997WS", "SEPTICWS"), partial = TRUE, plots.one.page = TRUE)
@@ -990,10 +1007,14 @@ print(paste0('Scaled OOB RMSE = ' , round(red3_oob.rmse.scaled*100,2), "%"))
 red3$err.rate
 
 # VIP
-plot(red3, plots.one.page=FALSE)
-red3_vimp <- sort(red3$importance, decreasing = TRUE)[1:20]
-par(mar=c(5,7,4,1)+.1)
-barplot(red3_vimp, horiz = TRUE, cex.names = 0.5, las = 1, main = "TP Reduced (3 variables) model VIMP")
+# plot(red3, plots.one.page=FALSE)
+red3_vimp <- sort(red3$importance, decreasing = TRUE)[1:3]
+# par(mar=c(5,7,4,1)+.1)
+# barplot(red3_vimp, horiz = TRUE, cex.names = 0.5, las = 1, main = "TP Reduced (3 variables) model VIMP")
+
+# Formatted for presentation
+par(mar = c(5.1, 11, 4.1, 2.1))
+barplot(rev(red3_vimp[1:3]), horiz = TRUE, cex.names = 1, cex.axis = 1, las = 1)
 
 #print(vimp(red3)$importance)
 
@@ -1074,10 +1095,14 @@ print(paste0('Scaled OOB RMSE = ' , round(ref_oob.rmse.scaled*100,2), "%"))
 #ref$err.rate
 
 # VIP
-plot(ref, plots.one.page=FALSE)
+#plot(ref, plots.one.page=FALSE)
 ref_vimp <- sort(ref$importance, decreasing = TRUE)[1:20]
-par(mar=c(5,7,4,1)+.1)
-barplot(ref_vimp, horiz = TRUE, cex.names = 0.5, las = 1, main = "TP Full Reference-Only Model VIMP")
+# par(mar=c(5,7,4,1)+.1)
+# barplot(ref_vimp, horiz = TRUE, cex.names = 0.5, las = 1, main = "TP Full Reference-Only Model VIMP")
+
+# Formatted for presentation
+par(mar = c(5.1, 11, 4.1, 2.1))
+barplot(rev(ref_vimp[1:20]), horiz = TRUE, cex.names = 1, cex.axis = 1, las = 1)
 
 #print(vimp(ref)$importance)
 
@@ -1176,7 +1201,7 @@ boxplot_ref<- ref_map %>%
 boxplot_combo <- left_join(boxplot_preds, boxplot_ref, by="MLocID")
 
 boxplot_df <- gather(boxplot_combo, key = "Model", value = "Prediction", Pred_reduced, Pred_adj, Pred_ref, Pred_full, Obs, Obs_ref_only)
-boxplot_df$Model <- factor(boxplot_df$Model, levels = c("Obs_ref_only", "Pred_ref", "Pred_adj","Pred_reduced","Pred_full", "Obs"))
+boxplot_df$Model <- factor(boxplot_df$Model, levels = c("Obs", "Pred_full", "Pred_reduced", "Pred_adj", "Pred_ref", "Obs_ref_only"))
 boxplot_df$L3Eco <- factor(boxplot_df$L3Eco, levels = c("Coast Range", "Willamette Valley", "Klamath Mountains", "Cascades", "Eastern Cascades Slopes and Foothills", "Columbia Plateau","Blue Mountains", "Northern Basin and Range", "Snake River Plain"))
 
 # Clean out environment
@@ -1184,7 +1209,7 @@ rm=(c("boxplot_preds", "boxplot_ref", "boxplot_combo"))
 
 ggplot(boxplot_df, aes(x = L3Eco, y = Prediction, fill = Model)) + 
   geom_boxplot() +
-  scale_fill_brewer(palette = "Set1") +
+  scale_fill_brewer(palette = "Set1",  direction = -1) +
   guides(x = guide_axis(angle = 45)) +
   scale_y_log10() +
   theme_bw(base_size=14) + ylab("TP (mg/L)") +
@@ -1195,6 +1220,15 @@ ggplot(boxplot_df, aes(x = L3Eco, y = Prediction, fill = Model)) +
     vjust = -0.5, 
     size = 2.5
   )
+
+# same plot as above formatted for presentation
+
+ggplot(boxplot_df %>% filter(L3Eco != "Snake River Plain" & Model != "Obs_ref_only"), aes(x = L3Eco, y = Prediction, fill = Model)) + 
+  geom_boxplot() +
+  scale_fill_manual(values = rev(brewer.pal(6, "Set1")[2:6]),  labels = c("Observed", "Full Model", "Reduced Model", "Reference-Adjusted Model", "Reference-Only Model")) +
+  guides(x = guide_axis(angle = 45)) +
+  scale_y_log10() +
+  theme_bw(base_size=22) + ylab("Total Phosphorus (mg/L)") + xlab("Level III Ecoregion") 
 ```
 
 #### Compare reduced model (adjusted and unadjusted) by ref status
@@ -1214,6 +1248,14 @@ ggplot(boxplot_df %>% filter(Model != "Obs_ref_only"), aes(x = Ref, y = Predicti
     vjust = -0.5,
     size = 2.5
   )
+
+# Same plot as above formatted for presentation
+ggplot(boxplot_df %>% filter(Model != "Obs_ref_only"), aes(x = Ref, y = Prediction, fill = Model)) + 
+  geom_boxplot() +
+  scale_fill_manual(values = rev(brewer.pal(6, "Set1")[2:6]),  labels = c("Observed", "Full Model", "Reduced Model", "Reference-Adjusted Model", "Reference Only Model"), guide = "none") +
+  guides(x = guide_axis(angle = 45)) +
+  scale_y_log10() +
+  theme_bw(base_size=20) + ylab("Total Phosphorus (mg/L)") + xlab("Reference Status") 
 # Ignore warning for rows removed - these are NAs in the Pred_ref column.
 ```
 #### Combined Leaflet map of predictions

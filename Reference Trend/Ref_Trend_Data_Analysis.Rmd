@@ -208,8 +208,32 @@ print(scat_cond)
 
 ```{r}
 #GUANO ANNUAL REPORT
-guano<-chem |> 
-  filter(StationDes == "Guano")
+
+#WATER QUALITY
+guano_wq<-AWQMS_Data(MLocID = "31495-ORDEQ")
+
+
+g_wq<-guano_wq |> 
+  filter(Result_Type == "Actual") |> 
+  filter(Result_status != "Rejected")
+
+g_wq_pivot<-g_wq %>% pivot_wider(
+  id_cols = c(MLocID, SampleStartDate),
+  names_from = Char_Name, values_from = Result_Text)
+
+#guano_ind<-AWQMS_Bio_Indexes(MLocID = "31495-ORDEQ")
+
+
+#BUG METRICS
+guano_met<-AWQMS_Bio_Metrics(MLocID = "31495-ORDEQ", Metric_Name = c("ni_total","pi_EPT","pi_volt_multi","pi_NonIns","pi_dom03"))
+
+g_met_pivot<-guano_met %>% pivot_wider(
+  id_cols = c(MLocID, Sample_Date),
+  names_from = Metric_Name, values_from = Score)
+
+write.csv(x = g_met_pivot, file = "C:/Users/athomps/OneDrive - Oregon/E Files/Biomon/CASTool/SH Data Pull_late 2026/CASTool_Table.csv", row.names = FALSE)
+
+
 
 #SUBSET BY PARAMETERS
 gtemp<-guano |> 

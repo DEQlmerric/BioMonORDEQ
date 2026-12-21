@@ -1,0 +1,520 @@
+---
+title: "NRSA_data_formatter"
+author: "Sabine Berzins"
+date: "2026-12-11"
+output: html_document
+---
+
+```{r, setup}
+knitr::opts_knit$set(root.dir = "~/BioMonORDEQ/Benchmarks/NRSA data/Downloaded from NARS data download tool 12-2026/")
+```
+
+```{r Load packages, warning=FALSE}
+library(tidyverse)
+library(readxl)
+library(writexl)
+library(lubridate)
+library(readr)
+library(knitr)
+library(leaflet)
+```
+
+```{r Import data, warning=FALSE, message=FALSE}
+# Working on water chemistry and phab benchmarks. Want to include NRSA data in the models. This script takes the files downloaded from the NARS download tool and re-formats them to match the AWQMS table format.
+
+# NARS Data download tool (https://teams.public.onecdn.static.microsoft/evergreen-assets/safelinks/2/atp-safelinks.html) 
+
+# Join site info and water chem results.
+NRSA0809_SiteInfo <- read_excel("NRSA0809_Site Information.xlsx")
+NRSA0809_WaterChem <- read_excel("NRSA0809_Water Chemistry.xlsx")
+NRSA0809_FieldChem <- read_excel("NRSA0809_Field Chemistry.xlsx")
+NRSA0809_PHAB <- read_excel("NRSA0809_Physical Habitat Metrics (Large).xlsx")
+
+NRSA1314_SiteInfo <- read_excel("NRSA1314_Site Information.xlsx")
+NRSA1314_WaterChem <- read_excel("NRSA1314_Water Chemistry.xlsx") 
+NRSA1314_FieldChem <- read_excel("NRSA1314_Field Chemistry.xlsx") # Import raises warnings where the TIME field reads as a numeric field. I suppressed warnings in this chunk since we don't need this field anyway. 
+NRSA1314_PHAB <- read_excel("NRSA1314_Physical Habitat Metrics.xlsx") 
+
+NRSA1819_SiteInfo <- read_excel("NRSA1819_Site Information.xlsx")
+NRSA1819_WaterChem <- read_excel("NRSA1819_Water Chemistry_Chlorophyll a.xlsx")
+NRSA1819_FieldChem <- read_excel("NRSA1819_Field Chemistry Measures.xlsx") |>  
+  filter(SAMPLE_TYPE == "FIELDMEAS")
+NRSA1819_PHAB <- read_excel("NRSA1819_Physical Habitat Metrics.xlsx")
+
+NRSA2324_SiteInfo <- read_excel("NRSA2324_Site Information.xlsx")
+NRSA2324_WaterChem <- read_excel("NRSA2324_Water Chemistry.xlsx")
+NRSA2324_PHAB <- read_excel("NRSA2324_Physical Habitat Metrics.xlsx")
+NRSA2324_FieldChem <- read_csv("nrsa_2324_field_wide.csv") |>  # Richard Mitchell provided this file (it's not available
+                                                           # for download as of Dec 2026.)
+  filter(SAMPLE_TYPE == "FIELDMEAS") |> filter(STATE %in% c("OR", "WA", "CA", "ID", "NV"))
+```
+
+```{r Select and organize site info}
+# 0809
+NRSA0809_SI <- NRSA0809_SiteInfo |> 
+  select(-c(PUBLICATION_DATE,AGGR_ECO3_2015:ECO10,US_L4CODE_2015:EPA_REG,HUC8,MISS_SUB:RT_NRSA_PHAB,URBAN,XLAT_DD:WSAREA_NARS)) |> 
+  mutate(US_L3CODE_2015 = as.character(US_L3CODE_2015)) |> 
+  mutate(STRAHLERORDER = as.numeric(str_sub(STRAHLERORDER,1,1))) |> 
+  mutate(DATE_COL = ymd(DATE_COL), .keep = "unused") |> 
+  inner_join(NRSA0809_PHAB |> select(UID, PROTOCOL), by = "UID") 
+
+# 1314
+NRSA1314_SI <- NRSA1314_SiteInfo |> 
+  select(-c(PUBLICATION_DATE,SITESAMP,AG_ECO3:AG_ECO9_NM,BORD_RIV:CNTYNAME,DESC_CODE:GNIS_ID,HUC2:HUC8_NM,MAJ_BAS_NM:NA_L3CODE,
+            NARS_NAME:NRS13_SF,NRS13_TNT:NRS13_WGTD,OWN_CODE:PSTL_CODE,SORT13_ID:STRAH_CAT,NRSA_USE,SO,STUDY:YCOORD)) |> 
+  mutate(REACHCODE = as.numeric(REACHCODE)) |> 
+  mutate(DATE_COL = mdy(DATE_COL), .keep = "unused") |> 
+  mutate(YEAR = year(DATE_COL))
+
+# 1819
+NRSA1819_SI <- NRSA1819_SiteInfo |> 
+  select(-c(PUBLICATION_DATE,RCHDOWN:RCHUP, UNIQUE_ID:CNTYNAME,DES_FTYPE:GNIS_ID,HUC2:HUC8_NM,MAJ_BAS_NM:PSTL_CODE,SF_ST_ID,
+            SOURCE,STATECTY:STRAH_CAT, STATE_SF,STRATUM:US_L3CODE,US_L4CODE:WGT_TP_CORE)) |> 
+  mutate(VISIT_NO = as.integer(VISIT_NO)) |> 
+  mutate(REACHCODE = as.numeric(str_sub(REACHCODE,2))) |> 
+  mutate(DATE_COL = mdy(DATE_COL), .keep = "unused")  |> 
+  inner_join(NRSA1819_PHAB |> select(UID, PROTOCOL), by = "UID") 
+
+# 2324
+NRSA2324_SI <- NRSA2324_SiteInfo |>
+  select(-c(PUBLICATION_DATE,UNIQUE_ID,DSGN_CYCLE,STUDY:CNTYNAME,ELEVATION:HUC8_NM,LENGTH_KM,MAJ_BAS_NM:PROB_CAT,STATE_NM:STRAH_CAT,STRATUM:US_L3CODE,US_L4CODE:GNIS_ID,NARS_NAME,IND_DOMAIN,WSAREASQKM)) |> 
+  mutate(REACHCODE = as.numeric(REACHCODE)) |> 
+  mutate(DATE_COL = mdy(DATE_COL), .keep = "unused")
+
+SI <- bind_rows(NRSA0809_SI,NRSA1314_SI,NRSA1819_SI,NRSA2324_SI) |>
+  relocate(all_of(c("UID","SITE_ID","GNIS_NAME","LOC_NAME","STATE","NRS13_STRA","STATE_NM","PSTL_CODE","LAT_DD83","LON_DD83","DATE_COL","YEAR","VISIT_NO","VALXSITE","BOAT_WADE","SITE_CLASS","SITETYPE","PROTOCOL","US_L3CODE_2015","NA_L3NAME","US_L3NAME","STRAHLERORDER","STRAH_ORD","REACHCODE","RT_NRSA_CAT","RT_NRSA","COMID"))) |> # Order columns
+  mutate(DAY = yday(DATE_COL)) |>
+  relocate(DAY, .after = DATE_COL) |>
+  mutate(NAME = coalesce(GNIS_NAME, LOC_NAME), .keep = "unused") |>
+  relocate(NAME, .after = SITE_ID) |>
+  mutate(STATE = coalesce(STATE, STATE_NM, NRS13_STRA,PSTL_CODE), .keep = "unused") |>
+  relocate(STATE, .after = NAME) |>
+  mutate(L3Eco = coalesce(US_L3CODE_2015,US_L3NAME, NA_L3NAME), .keep = "unused") |>
+  relocate(L3Eco, .after = LON_DD83) |>
+  mutate(L3Eco = case_when(
+    L3Eco == "3" ~ "Willamette Valley",
+    L3Eco == "9" ~ "Eastern Cascades Slopes and Foothills",
+    L3Eco == "11" ~ "Blue Mountains",
+    L3Eco == "78" ~ "Klamath Mountains",
+    L3Eco == "1" ~ "Coast Range",
+    L3Eco == "4" ~ "Cascades",
+    L3Eco == "80" ~ "Northern Basin and Range",
+    L3Eco == "10" ~ "Columbia Plateau",
+    L3Eco == "12" ~ "Snake River Plain",
+    .default = L3Eco)) |> # Only affects OR ecoregions in 0809; others will be filtered out later.
+  relocate(L3Eco, .after = LON_DD83) |>
+  mutate(BOAT_WADE = coalesce(PROTOCOL, BOAT_WADE, VALXSITE), .keep = "unused") |>
+  relocate(BOAT_WADE, .after = L3Eco) |>
+  mutate(TYPE = coalesce(SITETYPE,SITE_CLASS), .keep = "unused") |>
+  relocate(TYPE, .after = BOAT_WADE) |>
+  mutate(REF_STATUS = coalesce(RT_NRSA,RT_NRSA_CAT), .keep = "unused") |>
+  relocate(REF_STATUS, .after = TYPE) |>
+  mutate(STRAHLER_ORDER = coalesce(STRAHLERORDER,STRAH_ORD), .keep = "unused") |>
+  relocate(STRAHLER_ORDER, .after = REF_STATUS)
+```
+
+```{r Join water chem data with field chem data, and make QA determinations}
+# Per Richard Mitchell, "We typically use the lab results for conductivity and pH because we were not always able to verify or determine what might have happened in the field with some crews multiprobes." Therefore I'm dropping everything Cond and pH from the Field tables.
+
+# Per the DEQ09-LAB-0006-QAG DEQ Guidance: Data Validation and Qualification, HT < 2X HT - DQL "B". HT => 2x HT - Hits:DQL: "B". ND samples DQL "C" or "D" (void) with appropriate qualifiers. 
+# There are few instances where hold time exceeded by double AND the sample is ND, so I am only coding this in for
+# the parameters where it happens.
+ 
+#0809
+# Cond none are HR.
+# NTL UID = 11042, 11946, 14679 are HR.
+# PTL UID = 12361,12497,12500,12829,12830,12840,12843 both HR.
+# SO4 - UID = 12820,12829 both HR.
+# TSS no hold time exceedances.
+# TURB UID 10858,10872,10886,10889,10991,11016,11026,11047,11051,11938,11944,12820,12830,13932,13933,13934,14057,14058,14379,14592,14679,15595,15614,15783,15970 over HR.
+
+
+# No hold times or MDLs were give in 0809. Therefore I am dropping rows that have both H and R in the Alert column.
+# (H = exceeded hold, R = below reporting limit.)
+
+NRSA0809_W <- left_join(NRSA0809_WaterChem |> 
+   select(c(UID,COND,NTL,NTL_ALERT,PHLAB,PHLAB_ALERT,PTL,PTL_ALERT,SO4,SO4_ALERT,TSS,TSS_ALERT,TURB,TURB_ALERT)),
+   NRSA0809_FieldChem |> 
+     select(c(UID, CONDUCTIVITY:TEMPERATURE)) |> # No Chloride in 0809.
+     mutate(across(CONDUCTIVITY, parse_number)) |> 
+     mutate(across(DO, parse_number)) |> 
+     mutate(across(pH, parse_number)) |> 
+     mutate(across(TEMPERATURE, parse_number)) |> 
+     summarise(
+        COND_FIELD = round(mean(CONDUCTIVITY, na.rm=TRUE),3),
+        DO_FIELD = mean(DO, na.rm=TRUE),
+        pH_FIELD = mean(pH, na.rm=TRUE),
+        TEMP_FIELD = mean(TEMPERATURE, na.rm=TRUE),
+        .by = c(UID))  |>
+      mutate(across(where(is.numeric), ~ na_if(., NaN))), 
+     by = join_by(UID)) |> 
+  rename(
+    COND_RESULT = COND,
+    NTL_RESULT = NTL,
+    PH_RESULT = PHLAB,
+    PTL_RESULT = PTL,
+    SULFATE_RESULT = SO4,
+    TSS_RESULT = TSS,
+    TURB_RESULT = TURB) |> 
+# Drop data less than B DQL 
+  mutate(NTL_RESULT = case_when(UID == "11042" | UID == "11946" | UID == "14679" ~ NA,
+                                  .default = NTL_RESULT)) |> 
+  mutate(PTL_RESULT = case_when(UID == "12361" | UID == "12497"| UID =="12500"| 
+                                UID == "12829" | UID =="12830" | UID =="12840"| UID =="12843" ~ NA,
+                                  .default = PTL_RESULT)) |> 
+  mutate(SULFATE_RESULT = case_when(UID == "12820" | UID == "12829"  ~ NA,
+                                  .default = SULFATE_RESULT)) |>  
+  mutate(TURB_RESULT = case_when(UID %in% c("10858","10872","10886","10889","10991",
+                                            "11016","11026","11047","11051","11938","11944",
+                                            "12820","12830","13932","13933","13934","14057",
+                                            "14058","14379","14592","14679","15595","15614",
+                                            "15783","15970") ~ NA, .default = TURB_RESULT)) |> 
+  relocate(COND_FIELD:TEMP_FIELD, .after = everything()) |> 
+  select(!ends_with("_ALERT"))
+
+# 1314, 1819, and 2324 units
+# Chloride mg/L.
+# COND uS/cm at 25 deg C.
+# NTL mg/L
+# PTL ug/L.
+# SO4 mg/L.
+# TSS mg/L.
+# TURB NTU.
+
+# 1314 - No hold time exceedances for Chloride, Sulfate. 
+# Cond hold is 8 days, but none are ND.
+# NTL - UID = 1003837 is both over hold and ND.
+# PTL - UID = 1003913 and UID = 1003914 are both over hold and ND.
+# TSS - UIDs 1004030-32, 1004260, 1004262 both over hold and ND.
+# TURB hold time is 3 days. None both over hold and ND.
+
+NRSA1314_W <- left_join(NRSA1314_WaterChem |> 
+    select(c(UID,CHLORIDE_MDL,CHLORIDE_RESULT,CHLORIDE_QA_FLAG,CHLORIDE_SHIP_FLAG,
+             CHLORIDE_HOLDING_TIME,COND_MDL,COND_RESULT,COND_QA_FLAG,COND_SHIP_FLAG,
+             COND_HOLDING_TIME,NTL_MDL,NTL_RESULT,NTL_QA_FLAG,NTL_HOLDING_TIME,
+             PH_MDL,PH_RESULT,PH_QA_FLAG,PH_SHIP_FLAG,PH_HOLDING_TIME,PH_MDL,PTL_MDL,
+             PTL_RESULT,PTL_QA_FLAG,PTL_SHIP_FLAG,PTL_HOLDING_TIME,SULFATE_MDL,
+             SULFATE_RESULT,SULFATE_QA_FLAG,SULFATE_SHIP_FLAG,SULFATE_HOLDING_TIME,
+             TSS_MDL,TSS_RESULT,TSS_QA_FLAG,TSS_SHIP_FLAG,TSS_HOLDING_TIME,TURB_MDL,
+             TURB_RESULT, TURB_QA_FLAG,TURB_SHIP_FLAG,TURB_HOLDING_TIME)),
+    NRSA1314_FieldChem |> 
+        select(c(UID, CONDUCTIVITY,DO,PH,TEMPERATURE)) |> 
+        mutate(across(CONDUCTIVITY, parse_number)) |> 
+        mutate(across(PH, parse_number)) |> 
+        mutate(across(TEMPERATURE, parse_number)) |>
+        mutate(COND_FIELD = round(CONDUCTIVITY,1), .keep = "unused") |> 
+         rename(DO_FIELD = DO, 
+              pH_FIELD = PH, 
+              TEMP_FIELD = TEMPERATURE), 
+    by = join_by(UID)) |> 
+    mutate(PTL_RESULT = PTL_RESULT * 0.001) |> # Convert PTL from ug/L to mg/L.
+    mutate(PTL_MDL = PTL_MDL * 0.001) |> 
+  # Deal with MDLs.
+    mutate(CHLORIDE_RESULT = case_when(CHLORIDE_RESULT <= CHLORIDE_MDL ~ CHLORIDE_MDL*0.5, 
+                                      .default = CHLORIDE_RESULT)) |> 
+    mutate(COND_RESULT = case_when(COND_RESULT <= COND_MDL ~ COND_MDL*0.5, 
+                                     .default = COND_RESULT)) |> 
+    mutate(NTL_RESULT = case_when(NTL_RESULT <= NTL_MDL ~ NTL_MDL*0.5, 
+                                     .default = NTL_RESULT)) |> 
+    mutate(PTL_RESULT = case_when(PTL_RESULT <= PTL_MDL ~ PTL_MDL*0.5, 
+                                     .default = PTL_RESULT)) |> 
+
+    mutate(SULFATE_RESULT = case_when(SULFATE_RESULT <= SULFATE_MDL ~ SULFATE_MDL*0.5, 
+                                     .default = SULFATE_RESULT)) |> 
+    mutate(TSS_RESULT = case_when(TSS_RESULT <= 0.3 ~ 0.15, # Missing many MDLs; assigned all to 0.3.
+                                     .default = TSS_RESULT)) |> 
+    mutate(TURB_RESULT = case_when(TURB_RESULT <= 0.3 ~ 0.15, # Missing many MDLs; assigned all to 0.3. 
+                                     .default = TURB_RESULT)) |> 
+# Fix some missing data 
+    mutate(NTL_RESULT = case_when(UID == "1002222" | UID == "081003121" ~  0.0208, 
+                                     .default = NTL_RESULT)) |> 
+# Drop data less than B DQL 
+    mutate(NTL_RESULT = case_when(UID == "1003837" ~ NA,
+                                    .default = NTL_RESULT)) |> 
+    mutate(PTL_RESULT = case_when(UID == "1003913" | UID == "1003914" ~ NA,
+                                    .default = PTL_RESULT)) |> 
+    mutate(TSS_RESULT = case_when(UID == "1004030" | UID == "1004031" | UID == "1004032" | UID == "1004260" | 
+                                  UID == "1004262" ~ NA, .default = TSS_RESULT)) |> 
+# Remove QA columns
+    select(!ends_with(c("_MDL","_QA_FLAG","_SHIP_FLAG","_HOLDING_TIME")))
+
+# 1819
+# Same units as 1314, except Field Conductivity may not be corrected.
+
+# No hold time exceedances for Chloride, Sulfate.
+# Cond hold is 8 days, but none are ND.
+# NTL None both over hold and ND.
+# PTL None both over hold and ND.
+# TSS - UID = 2014116 both over hold and ND.
+# TURB UID == 2014116,2014363 both over hold and ND. 
+
+NRSA1819_W <- left_join(NRSA1819_WaterChem |> 
+    select(c(UID,CHLORIDE_MDL,CHLORIDE_RESULT,CHLORIDE_QA_FLAG,CHLORIDE_HOLDING_TIME,
+             COND_MDL,COND_RESULT,COND_QA_FLAG,COND_HOLDING_TIME,NTL_MDL,NTL_RESULT,
+             NTL_QA_FLAG,NTL_HOLDING_TIME,PH_RESULT,PH_QA_FLAG,
+             PH_HOLDING_TIME,PTL_MDL,PTL_RESULT,PTL_QA_FLAG,PTL_HOLDING_TIME,
+             SULFATE_MDL,SULFATE_RESULT,SULFATE_QA_FLAG,SULFATE_HOLDING_TIME,TSS_MDL,
+             TSS_RESULT,TSS_QA_FLAG,TSS_HOLDING_TIME,TURB_MDL,TURB_RESULT,TURB_QA_FLAG,
+             TURB_HOLDING_TIME)),
+    NRSA1819_FieldChem |> 
+        select(c(UID, CONDUCTIVITY,CORRECTED,DO,PH,TEMPERATURE)) |> 
+        rename(COND_FIELD = CONDUCTIVITY,
+               DO_FIELD = DO, 
+               pH_FIELD = PH, 
+               TEMP_FIELD = TEMPERATURE), 
+    by = join_by(UID)) |>
+  group_by(UID) |> summarise(across(everything(), ~ na.omit(.x)[1])) |> # Some UIDs in water chem and field chem
+                                              # have multiple rows with duplicated values, plus NAs in opposite
+                                              # cols. This condenses them into one row.
+  ungroup() |> 
+  mutate(COND_FIELD = round(case_when(CORRECTED == 'N' ~ COND_FIELD/(1+-0.019*(TEMP_FIELD-25)),
+                                CORRECTED == 'Y' ~ COND_FIELD,
+                                .default = COND_FIELD),2)) |> # Convert COND to SPC uS/cm at 25degC.
+  select(-CORRECTED) |> 
+  filter(UID != "2012933") |>  filter(UID != "2013042") |> # No site info given for these sites; drop them.
+  mutate(PTL_RESULT = PTL_RESULT * 0.001) |> # Convert PTL from ug/L to mg/L.
+  mutate(PTL_MDL = PTL_MDL * 0.001) |> 
+  mutate(across(TSS_RESULT, parse_number)) |> 
+  # TSS and TURB missing MDL values. I assigned them similarly to the 1314 results.
+  mutate(TSS_RESULT = case_when(TSS_RESULT <= 0.3 ~ 0.15, # Missing many MDLs; assigned all to 0.3.
+                                .default = TSS_RESULT)) |> 
+  mutate(TURB_RESULT = case_when(TURB_RESULT <= 0.3 ~ 0.15, # Missing many MDLs; assigned all to 0.3. 
+                                 .default = TURB_RESULT)) |> 
+# Drop data less than B DQL
+  mutate(TSS_RESULT = case_when(UID == "2014116" ~ NA, .default = TSS_RESULT)) |>
+  mutate(TURB_RESULT = case_when(UID == "2014116" | UID == "2014363" ~ NA, .default = TURB_RESULT)) |>
+# Remove QA columns
+  select(!ends_with(c("_MDL","_QA_FLAG","_HOLDING_TIME")))
+
+# 2324
+
+# No hold time exceedances for Chloride, Sulfate.
+# Cond hold is 8 days, but none are ND.
+# NTL None both over hold and ND.
+# PTL None both over hold and ND.
+# TSS - UID = 2022830 both over hold and ND, but it is already NA so no need to do anything.
+# TURB None both over hold and ND.
+
+NRSA2324_W <- left_join(NRSA2324_WaterChem |> 
+  select(c(UID,CHLORIDE_MDL,CHLORIDE_RESULT,CHLORIDE_QA_FLAG,CHLORIDE_HOLDING_TIME,
+             COND_MDL,COND_RESULT,COND_QA_FLAG,COND_HOLDING_TIME,NTL_MDL,NTL_RESULT,
+             NTL_QA_FLAG,NTL_HOLDING_TIME,PH_RESULT,PH_QA_FLAG,
+             PH_HOLDING_TIME,PTL_MDL,PTL_RESULT,PTL_QA_FLAG,PTL_HOLDING_TIME,
+             SULFATE_MDL,SULFATE_RESULT,SULFATE_QA_FLAG,SULFATE_HOLDING_TIME,TSS_MDL,
+             TSS_RESULT,TSS_QA_FLAG,TSS_HOLDING_TIME,TURB_MDL,TURB_RESULT,TURB_QA_FLAG,
+             TURB_HOLDING_TIME)),
+    NRSA2324_FieldChem |> 
+      select(c(UID, CONDUCTIVITY,CORRECTED,DO,PH,TEMPERATURE)) |> 
+      rename(COND_FIELD = CONDUCTIVITY,
+             DO_FIELD = DO, 
+             pH_FIELD = PH, 
+             TEMP_FIELD = TEMPERATURE), 
+  by = join_by(UID)) |>
+  group_by(UID) |> summarise(across(everything(), ~ na.omit(.x)[1])) |> # Some UIDs in water chem and field chem
+                                              # have multiple rows with duplicated values, plus NAs in opposite
+                                              # cols. This condenses them into one row.
+  ungroup() |> 
+  mutate(COND_FIELD = round(case_when(CORRECTED == 'N' ~ COND_FIELD/(1+-0.019*(TEMP_FIELD-25)),
+                                CORRECTED == 'Y' ~ COND_FIELD,
+                                .default = COND_FIELD),2)) |> # Convert COND to SPC uS/cm at 25degC.
+  select(-CORRECTED) |> 
+  mutate(PTL_RESULT = PTL_RESULT * 0.001) |> # Convert PTL from ug/L to mg/L.
+  mutate(PTL_MDL = PTL_MDL * 0.001) |> 
+  mutate(NTL_RESULT = case_when(NTL_RESULT <= NTL_MDL ~ NTL_MDL*0.5, 
+         .default = NTL_RESULT)) |> 
+  mutate(TSS_RESULT = case_when(TSS_RESULT <= 0.3 ~ 0.15, # Missing many MDLs; assigned all to 0.3.
+         .default = TSS_RESULT)) |>
+  mutate(TURB_RESULT = case_when(TURB_RESULT <= 0.3 ~ 0.15, # Missing many MDLs; assigned all to 0.3.
+         .default = TURB_RESULT)) |> 
+  # Remove QA columns
+  select(!ends_with(c("_MDL","_QA_FLAG","_HOLDING_TIME")))
+
+WATER <- bind_rows(NRSA0809_W,NRSA1314_W,NRSA1819_W,NRSA2324_W) |> 
+    relocate(CHLORIDE_RESULT, .before=COND_RESULT) |> 
+    select(-c(COND_FIELD,pH_FIELD))
+```
+
+```{r Select PHAB data}
+# P-Hab (Join site info and phab, and condense site info to desired columns only)
+    # These are the metrics that Shannon wanted to know about:
+        # "LRBS_BW5" (RBS = fining or armoring)
+        # "PCT_FN" 
+        # "PCT_SAFN"  (fines, sand+fines)
+        # "V1TM100" = LWD <----- Not included here since this doesn't come with NRSA data.
+        # "XCDENBK" = shade (densi)
+        # "XFC_ALL"    = fish cover                        
+        # "XPCMG"   = vegetative cover                            
+        # "XWD_RAT" = width: depth ratio
+
+NRSA0809_P <- inner_join(NRSA0809_SiteInfo, NRSA0809_PHAB, by = join_by(UID)) |> 
+  select(UID, LRBS_BW5, PCT_FN, PCT_SAFN, XCDENBK, XFC_ALL, XPCMG, XWD_RAT)
+
+#Missing a UID in the Site Info table: 1003217	IDR9-0903 visit 2. Dropping it here with this join.
+NRSA1314_P <- inner_join(NRSA1314_SiteInfo, NRSA1314_PHAB, by = join_by(UID)) |> 
+  select(UID, LRBS_BW5, PCT_FN, PCT_SAFN, XCDENBK, XFC_ALL, XPCMG, XWD_RAT)
+
+NRSA1819_P <- inner_join(NRSA1819_SiteInfo, NRSA1819_PHAB, by = join_by(UID)) |> 
+  select(UID, LRBS_BW5, PCT_FN, PCT_SAFN, XCDENBK, XFC_ALL, XPCMG, XWD_RAT)
+
+NRSA2324_P <- inner_join(NRSA2324_SiteInfo, NRSA2324_PHAB, by = join_by(UID)) |> 
+  select(UID, LRBS_BW5, PCT_FN, PCT_SAFN, XCDENBK, XFC_ALL, XPCMG, XWD_RAT)
+
+PHAB <- bind_rows(NRSA0809_P,NRSA1314_P,NRSA1819_P,NRSA2324_P)
+```
+
+```{r Join all data and general formatting}
+NRSA_all <- left_join(SI, WATER, by = "UID") |> left_join(PHAB, by = "UID") |> 
+  mutate(PROJECT = "NRSA") |> 
+  relocate(PROJECT, .after = SITE_ID) |> 
+  mutate(STATE = case_when(
+    STATE == "Washington" ~ "WA",
+    STATE == "Oregon" ~ "OR",
+    STATE == "California" ~ "CA",
+    STATE == "Nevada" ~ "NV",
+    STATE == "Idaho" ~ "ID", 
+    .default = STATE)) |> 
+    mutate(L3Eco = case_when(
+    L3Eco == "Klamath Mountains/California High North Coast Range" ~ "Klamath Mountains",
+    .default = L3Eco))  |> 
+  mutate(REF_STATUS = case_when(
+    REF_STATUS == "In" ~ "Moderately Disturbed", # According to SH correspondance with Luisa Rialto R/T/S = L/M/I
+    REF_STATUS == "Im" ~ "Most Disturbed",
+    REF_STATUS == "R" ~ "Reference",
+    REF_STATUS == "Intermediate Distrubance" ~ "Moderately Disturbed",
+    .default = REF_STATUS)) |> 
+  mutate(REF_STATUS = toupper(REF_STATUS)) |> 
+  mutate(L2Eco = case_when(
+    L3Eco %in%  c("Willamette Valley", "Coast Range") ~ "Marine West Coast Forest",
+    L3Eco %in% c("Columbia Plateau", "Northern Basin and Range", "Snake River Plain") ~ "Cold Deserts",
+    L3Eco %in% c("Eastern Cascades Slopes and Foothills", "Blue Mountains", "Klamath Mountains", "Cascades") ~ "Western Cordillera")) |> 
+  relocate(L2Eco, .before = L3Eco)
+
+# ECOREGIONS AS FACTORS (in geographic order)
+NRSA_all$L3Eco <- factor(NRSA_all$L3Eco, levels = c("Coast Range", "Willamette Valley", "Klamath Mountains", "Cascades",
+    "Eastern Cascades Slopes and Foothills", "Columbia Plateau", "Blue Mountains", "Northern Basin and Range", "Snake River Plain"))
+
+# ECOREGIONS AS FACTORS (in geographic order)
+NRSA_all$L2Eco <- factor(NRSA_all$L2Eco, levels = c("Marine West Coast Forest", "Western Cordillera", "Cold Deserts"))
+
+# REF STATUS AS FACTORS
+NRSA_all$REF_STATUS <- factor(NRSA_all$REF_STATUS, levels = c("REFERENCE", "MODERATELY DISTURBED", "MOST DISTURBED","?"))
+```
+
+```{r Preliminary filters, fill in missing Wade_Boat and COMIDs, and make data long form}
+# I filled in missing wade/boat designations by hand
+missing_wadeable <- read_excel("missing_wade_boat.xlsx")
+
+# Batch COMID tool not working (likely a server issue on EPA's end) so SYB used ArcGIS Pro to grab these.
+NRSA_COMIDs <- read_excel("~/BioMonORDEQ/Benchmarks/NRSA data/comids_joined.xls") |>      select(UID,COMID = FEATUREID)
+
+NRSA_wide <- NRSA_all |> 
+  filter(L3Eco %in% c("Willamette Valley","Eastern Cascades Slopes and Foothills","Blue Mountains",
+                    "Klamath Mountains","Coast Range","Cascades","Northern Basin and Range","Columbia Plateau",
+                    "Snake River Plain","Klamath Mountains/California High North Coast Range")) |> 
+  rows_patch(missing_wadeable, by = "UID", unmatched = "ignore") |> 
+  filter(BOAT_WADE %in% c("WADEABLE", "PARBYWADE","OTHER_NST")) |> # Wadable streams only
+  select(-BOAT_WADE) |> 
+  select(-COMID) |> 
+  left_join (NRSA_COMIDs, by = "UID") |> 
+  relocate(COMID, .after = REACHCODE) 
+
+# SYB note this will have to be ammended once we figure out what to do with QA flags and COND discrepancies!!
+NRSA_WATER_LONG <- NRSA_wide |> 
+  select(UID:COMID,CHLORIDE_RESULT:TURB_RESULT,DO_FIELD) |> 
+  mutate(W_P ="WATER") |> 
+  pivot_longer(cols=CHLORIDE_RESULT:DO_FIELD,names_to = "Char_Name", values_to="Result_Numeric")
+  
+PHAB_WATER_LONG <- NRSA_wide |>
+  select(c(UID:COMID,LRBS_BW5:XWD_RAT)) |> 
+  mutate(W_P ="PHAB") |> 
+  pivot_longer(cols=LRBS_BW5:XWD_RAT,names_to = "Char_Name", values_to="Result_Numeric")
+
+NRSA <- rbind(NRSA_WATER_LONG, PHAB_WATER_LONG)
+  
+rm(list = c("missing_wadeable", "NRSA_COMIDs","NRSA_WATER_LONG","PHAB_WATER_LONG"))
+```
+
+```{r Duplicate sites}
+# Use COMID to look at sites that have been sampled more than once. 
+# COMID might not be a perfect proxy for site, so SYB confirmed manually by looking at lat/longs for each COMID.
+# I didn't find any discrepancies, except that the NAME varied from year to year in some cases.
+samp_mult <- NRSA |> 
+  group_by(COMID,Char_Name) |> 
+  filter(n()>1) |> 
+  arrange(COMID, Char_Name) |> 
+  filter(!any(is.na(Result_Numeric))) |> 
+  ungroup()
+
+# Use Benchmarks scheme to randomly choose one sample in dataset to keep:
+set.seed(42) # If you run random functions (sample_n() in this case), this will give the same result on subsequent runs.
+
+is_outlier <- function(x) {
+  Q1 <- quantile(x, 0.25, na.rm = TRUE)
+  Q3 <- quantile(x, 0.75, na.rm = TRUE)
+  IQR <- Q3 - Q1
+  lower_bound <- Q1 - 1.5 * IQR
+  upper_bound <- Q3 + 1.5 * IQR
+  # Return TRUE for outliers, FALSE otherwise
+  x < lower_bound | x > upper_bound
+}
+
+#1 If a site was sampled more than once:
+
+  # List sites that were sampled more than 5X per character:
+samp_mult_dates_5plus <- NRSA |> 
+  group_by(COMID, Char_Name) |> 
+  filter(n()>=5) |> 
+  filter(!is_outlier(Result_Numeric)) |>  # Drop rows if the result is an outlier (outside of 1.5X the IQR for the available samples for that site and char).
+  sample_n(1) # Randomly select one sampling date per character.
+
+# Use this table to get a sense of which rows are being dropped as outliers in samp_mult_dates_5plus.
+# samp_mult_dates_5plus_checker <- NRSA |>
+#   group_by(COMID, Char_Name) |>
+#   filter(n()>=5) |>
+#   mutate(outlier = is_outlier(Result_Numeric))
+
+  # List sites that were sampled 2-4X per character and randomly select one.  
+samp_mult_dates_under5 <- NRSA |> 
+  group_by(COMID, Char_Name) |> 
+  filter(n()>1 & n()<5) |> 
+  sample_n(1) # randomly choose one sampling date.  For most recent, try slice(which.max(SampleStartDate))
+
+  # List sites that were sampled only one time per char.
+samp_single_dates <- NRSA |> 
+  group_by(COMID, Char_Name) |> 
+  filter(n()==1)
+
+  # Join previous three tables together
+NRSA_LONG <- rbind(samp_single_dates, samp_mult_dates_5plus, samp_mult_dates_under5)
+
+rm(list = c("samp_single_dates", "samp_mult_dates_5plus", "samp_mult_dates_under5","samp_mult"))
+```
+
+```{r Filter data to match Benchmarks methods, and re-arrange columns to match AWQMS format}
+# NRSA <- NRSA |> 
+#   filter()
+```
+
+```{r Clean up environment}
+rm(list = c("NRSA0809_SiteInfo","NRSA0809_WaterChem","NRSA0809_PHAB","NRSA0809_FieldChem","NRSA1314_SiteInfo","NRSA1314_WaterChem","NRSA1314_PHAB","NRSA1314_FieldChem","NRSA1819_SiteInfo","NRSA1819_WaterChem","NRSA1819_PHAB","NRSA1819_FieldChem","NRSA2324_SiteInfo","NRSA2324_WaterChem","NRSA2324_PHAB","NRSA2324_FieldChem"))
+
+rm(list = c("NRSA0809_P","NRSA1314_P","NRSA1819_P","NRSA2324_P"))
+
+rm(list = c("NRSA0809_W","NRSA1314_W","NRSA1819_W","NRSA2324_W"))
+
+rm(list = c("NRSA0809_SI","NRSA1314_SI","NRSA1819_SI","NRSA2324_SI"))
+```
+
+```{r Map}
+NRSAmap <- leaflet(data = NRSA) |>
+  addProviderTiles("OpenStreetMap", group = "Basic Map") |> 
+  addProviderTiles(providers$Esri.WorldTopoMap, group = "Terrain") |>
+  addLayersControl(
+    baseGroups = c("Basic Map", "Terrain"),
+    options = layersControlOptions(collapsed = FALSE)) |> 
+  setView(lng = -120.5583, lat =44.0671, zoom =6) |>
+  addCircleMarkers(lng = ~LON_DD83, lat = ~LAT_DD83, stroke = TRUE,
+                    weight = 0.5, fillOpacity = 2, radius = 3) 
+NRSAmap # Print map
+```
+

@@ -29,10 +29,10 @@ library(lubridate)
 
 # IMPORT WADEABLE STATIONS WITH A REFERENCE DESIGNATION FROM STATIONS DB (N = 2522 as of 8/8/25, 2520 10/1/25 - wadeable only n=1851)
 stations <- query_stations()
-ref_stations <- stations %>% 
-  filter(ReferenceSite %in% c("REFERENCE" , "MODERATELY DISTURBED", "MOST DISTURBED")) %>%
-  filter(Wade_Boat == "wadeable") %>%
-  filter(MonLocType == 'River/Stream') %>% 
+ref_stations <- stations |> 
+  filter(ReferenceSite %in% c("REFERENCE" , "MODERATELY DISTURBED", "MOST DISTURBED")) |>
+  filter(Wade_Boat == "wadeable") |>
+  filter(MonLocType == 'River/Stream') |> 
   select(OrgID, MLocID, Lat_DD, Long_DD, IsFinal, STATE, EcoRegion3,ELEV_Ft, Reachcode, Measure, QC_Comm, Permanent_Identifier, COMID, Wade_Boat)
 rm(stations)
 
@@ -45,7 +45,7 @@ phab.all_ref <- AWQMSdata::AWQMS_Bio_Metrics(MLocID = ref_stations$MLocID)
 #-----------------------------------------------------------------------------------------------------------------------------------------------------
 # MERGE CHEM AND REF STATIONS TABLE TO BRING IN REFERENCE STATUS AND COMID
 #-----------------------------------------------------------------------------------------------------------------------------------------------------
-phab.all_ref <- inner_join(phab.all_ref, ref_stations, by = "MLocID") %>% 
+phab.all_ref <- inner_join(phab.all_ref, ref_stations, by = "MLocID") |> 
   filter(Metric_Name %in% c("LRBS_BW5", "PCT_FN", "V1TM100", "XCDENBK", "XFC_ALL", "XPCMG", "XWD_RAT", "PCT_SAFN"))
 
 # These are the metrics that Shannon wanted to know about.
@@ -61,31 +61,34 @@ phab.all_ref <- inner_join(phab.all_ref, ref_stations, by = "MLocID") %>%
 #-----------------------------------------------------------------------------------------------------------------------------------------------------
 # REMOVE UNWANTED DATA FROM FURTHER ANALYSIS
 #-----------------------------------------------------------------------------------------------------------------------------------------------------
-phab.ref <- phab.all_ref %>% 
-  filter(DQL != 'E') %>% 
-  filter(COMID != '-99999' | !is.na(COMID)) # drop -99999 COMIDs (no representative watershed) and blank COMIDs.
+phab.ref <- phab.all_ref |> 
+  filter(DQL != 'E') |> 
+ # filter(COMID != '-99999' | !is.na(COMID)) # drop -99999 COMIDs (no representative watershed) and blank COMIDs.
 
 # TRIM DATA TO LOW FLOW INDEX PERIOD (JUNE 1-OCTOBER 15) and >=1997 ONLY
 phab.ref$Sample_Date <- ymd(phab.ref$Sample_Date)
-phab.ref <- phab.ref %>%
+phab.ref <- phab.ref |>
   filter((month(Sample_Date) > 6 | (month(Sample_Date) == 6 & day(Sample_Date) >= 1)) &
-           (month(Sample_Date) < 10 | (month(Sample_Date) == 10 & day(Sample_Date) <= 15)))
+           (month(Sample_Date) < 10 | (month(Sample_Date) == 10 & day(Sample_Date) <= 15))) |> 
+  mutate(DAY = yday(Sample_Date)) |>
+  relocate(DAY, .after = Sample_Date) |> 
+  filter(!Act_Type == "Quality Control Field Replicate Habitat Assessment")
 
 # REMOVE DATA PRIOR TO 1997
-phab.ref <- phab.ref %>% 
+phab.ref <- phab.ref |> 
   filter(year(Sample_Date) >= '1997')
 
 # Drop rows where QC_Comm contains 'Used Closed COMID' or -99999
-phab.ref <- phab.ref %>% 
-  filter(!str_detect(QC_Comm, regex('Used closest COMID', ignore_case = TRUE))) %>% 
+phab.ref <- phab.ref |> 
+  filter(!str_detect(QC_Comm, regex('Used closest COMID', ignore_case = TRUE))) |> 
   filter(!COMID == '-99999')
 
 #-----------------------------------------------------------------------------------------------------------------------------------------------------
 # MISC. DATA CLEAN-UP
 #-----------------------------------------------------------------------------------------------------------------------------------------------------
 # HARDCODE IN THE LEVEL 3 ECOREGIONS AS TEXT
-phab.ref <- phab.ref %>% 
-  mutate(L3Eco = EcoRegion3) %>%  
+phab.ref <- phab.ref |> 
+  mutate(L3Eco = EcoRegion3) |>  
   mutate(L3Eco = case_when(
     L3Eco == "3" ~ "Willamette Valley",
     L3Eco == "9" ~ "Eastern Cascades Slopes and Foothills",
@@ -95,9 +98,9 @@ phab.ref <- phab.ref %>%
     L3Eco == "4" ~ "Cascades",
     L3Eco == "80" ~ "Northern Basin and Range",
     L3Eco == "10" ~ "Columbia Plateau",
-    L3Eco == "12" ~ "Snake River Plain")) %>% 
-  relocate(L3Eco, .before = EcoRegion3) %>% 
-  select(-EcoRegion3) %>% 
+    L3Eco == "12" ~ "Snake River Plain")) |> 
+  relocate(L3Eco, .before = EcoRegion3) |> 
+  select(-EcoRegion3) |> 
   rename(L2Eco = EcoRegion2)
 
 # ECOREGIONS AS FACTORS (in geographic order)
@@ -133,30 +136,30 @@ is_outlier <- function(x) {
 #1 If a site was sampled more than once per metric:
 
 # List sites that were sampled more than 5X per metric:
-samp_mult_dates_5plus <- phab.ref %>% 
-  group_by(MLocID, Metric_Name) %>% 
-  filter(n()>=5) %>% 
+samp_mult_dates_5plus <- phab.ref |> 
+  group_by(MLocID, Metric_Name) |> 
+  filter(n()>=5) |> 
   arrange(MLocID,Metric_Name) |> 
-  filter(!is_outlier(Score)) %>%  # Drop rows if the result is an outlier (outside of 1.5X the IQR for the available samples for that site and char).
+  filter(!is_outlier(Score)) |>  # Drop rows if the result is an outlier (outside of 1.5X the IQR for the available samples for that site and char).
   sample_n(1) # Randomly select one sampling date per metric.
 
 # Filter by parameter, sort by MLocID. Use this table to get a sense of which rows are being dropped in samp_mult_dates_5plus.
-samp_mult_dates_5plus_checker <- phab.ref %>%
-  group_by(MLocID, Metric_Name) %>%
-  filter(n()>=5) %>%
-  mutate(outlier = is_outlier(Score)) %>%
-  arrange(MLocID,Metric_Name) |> 
-  select(MLocID, StationDes,Sample_Date,Metric_Name,Score,outlier)
+# samp_mult_dates_5plus_checker <- phab.ref |>
+#   group_by(MLocID, Metric_Name) |>
+#   filter(n()>=5) |>
+#   mutate(outlier = is_outlier(Score)) |>
+#   arrange(MLocID,Metric_Name) |> 
+#   select(MLocID, StationDes,Sample_Date,Metric_Name,Score,outlier)
 
 # List sites that were sampled 2-4X per character and randomly select one.  
-samp_mult_dates_under5 <- phab.ref %>% 
-  group_by(MLocID, Metric_Name) %>% 
-  filter(n()>1 & n()<5) %>% 
+samp_mult_dates_under5 <- phab.ref |> 
+  group_by(MLocID, Metric_Name) |> 
+  filter(n()>1 & n()<5) |> 
   sample_n(1) # randomly choose one sampling date.  For most recent, try slice(which.max(SampleStartDate))
 
 # List sites that were sampled only one time per char.
-samp_single_dates <- phab.ref %>% 
-  group_by(MLocID, Metric_Name) %>% 
+samp_single_dates <- phab.ref |> 
+  group_by(MLocID, Metric_Name) |> 
   filter(n()==1)
 
 # Join previous three tables together
@@ -164,14 +167,14 @@ samp_dates <- rbind(samp_single_dates, samp_mult_dates_5plus, samp_mult_dates_un
 
 #2  ELIMINATE SITES ON THE SAME STREAM SEGMENT 
 # Randomly select one site for sites that share a Reachcode.
-reach_mult <- samp_dates %>%
-  group_by(Reachcode, Metric_Name) %>%
-  filter(n()>1) %>% 
+reach_mult <- samp_dates |>
+  group_by(Reachcode, Metric_Name) |>
+  filter(n()>1) |> 
   sample_n(1)
 
 # List sites that have only one sample per stream segment.
-reach_single <- samp_dates %>%
-  group_by(Reachcode, Metric_Name) %>%
+reach_single <- samp_dates |>
+  group_by(Reachcode, Metric_Name) |>
   filter(n()==1)
 
 # Join the previous two tables together.
@@ -183,23 +186,28 @@ phab.ref <- rbind(reach_mult, reach_single)
 # HOWEVER there are some misidentified COMIDs in the dataset, so these will need to be screened for each parameter. 
 
 # Make edits below if needed:
-# phab.ref <- phab.ref %>% 
-#   mutate(COMID = ifelse(MLocID == '12868-ORDEQ', -99999, COMID)) %>% 
+# phab.ref <- phab.ref |> 
+#   mutate(COMID = ifelse(MLocID == '12868-ORDEQ', -99999, COMID)) |> 
 
 # List sites that have more than one COMID.  Randomly sample 1 site to keep.
-mult.comids <- phab.ref %>% 
-  group_by(Metric_Name, COMID) %>% 
-  filter(n() > 1) %>% 
-  sample_n(1) #%>% 
+mult.comids <- phab.ref |> 
+  group_by(Metric_Name, COMID) |> 
+  filter(n() > 1) |> 
+  sample_n(1) #|> 
 #filter(Metric_Name == 'Conductivity') # Look at this per each char and double-check COMIDs make sense.
 
 # List all sites with just 1 COMID.
-single.comids <- phab.ref %>% 
-  group_by(Metric_Name, COMID) %>% 
+single.comids <- phab.ref |> 
+  group_by(Metric_Name, COMID) |> 
   filter(n() == 1)
 
 # Join the previous two tables together.
 phab.ref <- rbind(mult.comids, single.comids)
+
+# Remove extraneous columns 
+phab.ref <- phab.ref |> 
+    select(c(org_id, MLocID, Project, StationDes, Project, STATE,Lat_DD, Long_DD, Sample_Date, Metric_Name, 
+             Score,L2Eco, L3Eco,HUC8_Name, ReferenceSite, COMID))
 
 # Clear out intermediaries
 rm(list = c('samp_mult_dates_5plus', 'samp_mult_dates_under5', 'samp_single_dates', 'samp_dates', 'reach_mult', 'reach_single', 'mult.comids', 'single.comids'))
@@ -209,14 +217,14 @@ rm(list = c('samp_mult_dates_5plus', 'samp_mult_dates_under5', 'samp_single_date
 #-----------------------------------------------------------------------------------------------------------------------------------------------------
 # FOR EACH CHAR
 # Calculate sample quantiles for each char by L3 Ecoregion.
-cal.val_chem.ref.wq <- cal.val_chem.ref.wq %>% 
-  group_by(Char_Name, L3Eco) %>% 
+cal.val_chem.ref.wq <- cal.val_chem.ref.wq |> 
+  group_by(Char_Name, L3Eco) |> 
   mutate(
     quantile_category = case_when(
       Result_Numeric_mod < quantile(Result_Numeric_mod, probs = 0.25) ~ "Q1",
       Result_Numeric_mod >= quantile(Result_Numeric_mod, probs = 0.25) & Result_Numeric_mod < quantile(Result_Numeric_mod, probs = 0.50) ~ "Q2",
       Result_Numeric_mod >= quantile(Result_Numeric_mod, probs = 0.50) & Result_Numeric_mod < quantile(Result_Numeric_mod, probs = 0.75) ~ "Q3",
-      Result_Numeric_mod >= quantile(Result_Numeric_mod, probs = 0.75) ~ "Q4")) %>% 
+      Result_Numeric_mod >= quantile(Result_Numeric_mod, probs = 0.75) ~ "Q4")) |> 
   mutate(cal_val_group = paste0(quantile_category, "_", L3Eco, "_", Char_Name))
 
 set.seed(42) # If you run random functions (sample_n() in this case), this will give the same result on subsequent runs.
@@ -224,46 +232,46 @@ set.seed(42) # If you run random functions (sample_n() in this case), this will 
 # Note:  Group sizes are not exactly equal. slice_sample uses 'floor' to round, which means that When specifying the proportion of rows to include 
 #   non-integer sizes are rounded down, so group a gets 0 rows.  In this case VAL has more rows than CAL.    
 
-cal_chem.ref.wq <- cal.val_chem.ref.wq %>% 
-  group_by(cal_val_group) %>% 
-  slice_sample(prop=0.8, replace = FALSE) %>% 
+cal_chem.ref.wq <- cal.val_chem.ref.wq |> 
+  group_by(cal_val_group) |> 
+  slice_sample(prop=0.8, replace = FALSE) |> 
   ungroup()
 
 # Take remaining samples and create VAL group  
 val_chem.ref.wq <- setdiff(cal.val_chem.ref.wq, cal_chem.ref.wq)
 
 #Label groups 
-val_chem.ref.wq <- val_chem.ref.wq %>% 
+val_chem.ref.wq <- val_chem.ref.wq |> 
   mutate(cal_val = 'VAL')
-cal_chem.ref.wq <- cal_chem.ref.wq %>% 
+cal_chem.ref.wq <- cal_chem.ref.wq |> 
   mutate(cal_val = 'CAL')
 
 # Combine the previous two tables.
 cal.val_chem.ref.wq <- rbind(cal_chem.ref.wq, val_chem.ref.wq)
 write_xlsx(cal.val_chem.ref.wq, path = paste0("Benchmarks//Water Chemistry//cal.val_chem.ref.wq_", Sys.Date(), ".xlsx")) 
 
-tn <- cal.val_chem.ref.wq %>%
-  filter(Char_Name == 'Nitrogen') %>% 
-  select(c(MLocID, Project1, StationDes, Lat_DD, Long_DD, SampleStartDate, Result_Numeric_mod, L2Eco, L3Eco, EcoRegion4, HUC8, ReferenceSite, cal_val, COMID)) %>%
-  mutate(TN = round(Result_Numeric_mod, 4)) %>%  
+tn <- cal.val_chem.ref.wq |>
+  filter(Char_Name == 'Nitrogen') |> 
+  select(c(MLocID, Project1, StationDes, Lat_DD, Long_DD, SampleStartDate, Result_Numeric_mod, L2Eco, L3Eco, EcoRegion4, HUC8, ReferenceSite, cal_val, COMID)) |>
+  mutate(TN = round(Result_Numeric_mod, 4)) |>  
   select(-Result_Numeric_mod)
 
-tp <- cal.val_chem.ref.wq %>%
-  filter(Char_Name == 'Total Phosphorus, mixed forms') %>% 
-  select(c(MLocID, Project1, StationDes, Lat_DD, Long_DD, SampleStartDate, Result_Numeric_mod, L2Eco, L3Eco, EcoRegion4, HUC8, ReferenceSite, cal_val, COMID)) %>%
-  mutate(TP = Result_Numeric_mod) %>% 
+tp <- cal.val_chem.ref.wq |>
+  filter(Char_Name == 'Total Phosphorus, mixed forms') |> 
+  select(c(MLocID, Project1, StationDes, Lat_DD, Long_DD, SampleStartDate, Result_Numeric_mod, L2Eco, L3Eco, EcoRegion4, HUC8, ReferenceSite, cal_val, COMID)) |>
+  mutate(TP = Result_Numeric_mod) |> 
   select(-Result_Numeric_mod)
 
-cond <- cal.val_chem.ref.wq %>%
-  filter(Char_Name == 'Conductivity') %>% 
-  select(c(MLocID, Project1, StationDes, Lat_DD, Long_DD, SampleStartDate, Result_Numeric_mod, L2Eco, L3Eco, EcoRegion4, HUC8, ReferenceSite, cal_val, COMID)) %>%
-  mutate(Conductivity = Result_Numeric_mod) %>% 
+cond <- cal.val_chem.ref.wq |>
+  filter(Char_Name == 'Conductivity') |> 
+  select(c(MLocID, Project1, StationDes, Lat_DD, Long_DD, SampleStartDate, Result_Numeric_mod, L2Eco, L3Eco, EcoRegion4, HUC8, ReferenceSite, cal_val, COMID)) |>
+  mutate(Conductivity = Result_Numeric_mod) |> 
   select(-Result_Numeric_mod)
 
-tss <- cal.val_chem.ref.wq %>%
-  filter(Char_Name == 'Total suspended solids') %>% 
-  select(c(MLocID, Project1, StationDes, Lat_DD, Long_DD, SampleStartDate, Result_Numeric_mod, L2Eco, L3Eco, EcoRegion4, HUC8, ReferenceSite, cal_val, COMID)) %>%
-  mutate(TSS = Result_Numeric_mod) %>% 
+tss <- cal.val_chem.ref.wq |>
+  filter(Char_Name == 'Total suspended solids') |> 
+  select(c(MLocID, Project1, StationDes, Lat_DD, Long_DD, SampleStartDate, Result_Numeric_mod, L2Eco, L3Eco, EcoRegion4, HUC8, ReferenceSite, cal_val, COMID)) |>
+  mutate(TSS = Result_Numeric_mod) |> 
   select(-Result_Numeric_mod)
 
 #write_xlsx(tp, path = paste0("Benchmarks//Water Chemistry//Total Phosphorus//totalP", Sys.Date(), ".xlsx"))
@@ -276,8 +284,8 @@ tss <- cal.val_chem.ref.wq %>%
 #-----------------------------------------------------------------------------------------------------------------------------------------------------
 #1: BY PARAMETER
 
-sum.param <- cal.val_chem.ref.wq %>%
-  group_by(Char_Name, cal_val) %>%
+sum.param <- cal.val_chem.ref.wq |>
+  group_by(Char_Name, cal_val) |>
   dplyr::summarise(n.Samples = n(),
                    minDate = min(SampleStartDate),
                    maxDate = max(SampleStartDate))
@@ -285,8 +293,8 @@ sum.param <- cal.val_chem.ref.wq %>%
 view(sum.param)
 
 #2: BY PARAMETER, REFERENCE STATUS
-sum.ref <- cal.val_chem.ref.wq %>%
-  group_by(Char_Name, ReferenceSite, cal_val) %>%
+sum.ref <- cal.val_chem.ref.wq |>
+  group_by(Char_Name, ReferenceSite, cal_val) |>
   dplyr::summarise(n.Samples = n(),
                    minDate = min(SampleStartDate),
                    maxDate = max(SampleStartDate))
@@ -297,8 +305,8 @@ ggplot(sum.ref, aes(x = ReferenceSite, y = n.Samples, fill = cal_val)) +
   theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1)) + facet_wrap(~Char_Name)
 
 #3: BY PARAMETER, REFERENCE STATUS, AND ECOREGION LEVEL 3
-sum.eco <- cal.val_chem.ref.wq %>%
-  group_by(L3Eco, ReferenceSite, Char_Name, cal_val) %>%
+sum.eco <- cal.val_chem.ref.wq |>
+  group_by(L3Eco, ReferenceSite, Char_Name, cal_val) |>
   dplyr::summarise(n.Samples = n(),
                    minDate = min(SampleStartDate),
                    maxDate = max(SampleStartDate))
@@ -310,8 +318,8 @@ ggplot(sum.eco, aes(x = ReferenceSite, y = n.Samples, fill = cal_val)) +
   theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1)) + facet_wrap(~L3Eco)
 
 #4: BY YEAR AND PARAMETER
-sum.year <- cal.val_chem.ref.wq %>% 
-  group_by(Year = (year(SampleStartDate)), Char_Name) %>% 
+sum.year <- cal.val_chem.ref.wq |> 
+  group_by(Year = (year(SampleStartDate)), Char_Name) |> 
   dplyr::summarise(n.Samples = n())
 view(sum.year)
 
@@ -321,14 +329,14 @@ ggplot(sum.year, aes(x = Year, y = n.Samples, fill = Char_Name)) +
   xlim(1995, 2025) 
 
 #5: HOW MANY PARAMS PER SITE?
-sum.chars <- cal.val_chem.ref.wq %>% 
-  group_by(MLocID) %>% 
+sum.chars <- cal.val_chem.ref.wq |> 
+  group_by(MLocID) |> 
   dplyr::summarise(n.chars = n_distinct(Char_Name))
 view(sum.chars)
 
 #6: SUMMARY STATS BY ECOREGION
-sum.stats <- cal.val_chem.ref.wq %>% 
-  group_by(Char_Name, L3Eco, cal_val) %>% 
+sum.stats <- cal.val_chem.ref.wq |> 
+  group_by(Char_Name, L3Eco, cal_val) |> 
   dplyr::summarize(n.Samples = n(),
                    mean = mean(Result_Numeric_mod),
                    median = median(Result_Numeric_mod),
@@ -339,8 +347,8 @@ sum.stats <- cal.val_chem.ref.wq %>%
 view(sum.stats)
 
 #7: SUMMARY STATS BY ECOREGION AND REF STATUS
-sum.stats.ref <- cal.val_chem.ref.wq %>% 
-  group_by(L3Eco, ReferenceSite, Char_Name, cal_val) %>% 
+sum.stats.ref <- cal.val_chem.ref.wq |> 
+  group_by(L3Eco, ReferenceSite, Char_Name, cal_val) |> 
   dplyr::summarize(mean = mean(Result_Numeric_mod),
                    median = median(Result_Numeric_mod),
                    min = min(Result_Numeric_mod),
@@ -361,20 +369,20 @@ labs <- c("Reference", "Moderately disturbed", "Most disturbed")
 gry <- c("#1d9633", "#ff9100", "#e00707")
 refpal <- colorFactor(gry, domain = cal.val_chem.ref.wq$ReferenceSite)
 
-refmap <- leaflet(data = cal.val_chem.ref.wq) %>%
-  addProviderTiles("OpenStreetMap", group = "Basic Map") %>% 
-  addProviderTiles(providers$Esri.WorldTopoMap, group = "Terrain") %>%
+refmap <- leaflet(data = cal.val_chem.ref.wq) |>
+  addProviderTiles("OpenStreetMap", group = "Basic Map") |> 
+  addProviderTiles(providers$Esri.WorldTopoMap, group = "Terrain") |>
   addLayersControl(
     baseGroups = c("Basic Map", "Terrain"),
     overlayGroups = c("REFERENCE", "MODERATELY DISTURBED", "MOST DISTURBED"),
-    options = layersControlOptions(collapsed = FALSE)) %>% 
-  setView(lng = -120.5583, lat =44.0671, zoom =6.4) %>%
+    options = layersControlOptions(collapsed = FALSE)) |> 
+  setView(lng = -120.5583, lat =44.0671, zoom =6.4) |>
   addCircleMarkers(lng = ~Long_DD, lat = ~Lat_DD, group = ~ReferenceSite, fillColor = refpal(cal.val_chem.ref.wq$ReferenceSite), stroke = TRUE,
                    color = "#000", weight = 0.5, fillOpacity = 2, radius = 3, 
                    popup = paste0("<strong>", "MLocID: ","</strong>", cal.val_chem.ref.wq$MLocID, "<br>",
                                   "<strong>", "Station Description: ", "</strong>", cal.val_chem.ref.wq$StationDes, "<br>",
                                   "<strong>", "Level 3 Ecoregion: ", "</strong>", cal.val_chem.ref.wq$L3Eco, "<br>",
-                                  "<strong>", "Reference Status: ", "</strong>", cal.val_chem.ref.wq$ReferenceSite, "<br>")) %>% 
+                                  "<strong>", "Reference Status: ", "</strong>", cal.val_chem.ref.wq$ReferenceSite, "<br>")) |> 
   addLegend(colors = gry, labels = labs,position = "bottomright",
             title = paste0("Sites with WQ & a reference designation<br>N = ",length(unique(cal.val_chem.ref.wq$MLocID)), " unique MLocIDs"), opacity = 1)
 refmap # Print map
@@ -393,10 +401,10 @@ boxp <- function(data, x, y, fill) {
 
 #MAP RESULTS FUNCTION
 map_results <- function(data) {
-  leaflet() %>%
-    addProviderTiles("OpenStreetMap", group = "Basic Map") %>% 
-    addProviderTiles(providers$Esri.WorldTopoMap, group = "Terrain") %>%
-    setView(lng = -120.5583, lat =44.0671, zoom =6.4) %>%
+  leaflet() |>
+    addProviderTiles("OpenStreetMap", group = "Basic Map") |> 
+    addProviderTiles(providers$Esri.WorldTopoMap, group = "Terrain") |>
+    setView(lng = -120.5583, lat =44.0671, zoom =6.4) |>
     addCircleMarkers(data = data, group = ~ReferenceSite, lng = ~(jitter(data$Long_DD, factor = 0.5)), 
                      lat = ~jitter(data$Lat_DD, 0.5), fillColor = pal(data$Result_Numeric_mod), stroke = TRUE,
                      color = "#000", weight = 0.5, fillOpacity = 2, radius = 3, 
@@ -405,11 +413,11 @@ map_results <- function(data) {
                                     "<strong>", "Project: ", "</strong>", data$Project1, "<br>",
                                     "<strong>", "Level 3 Ecoregion: ", "</strong>", data$L3Eco, "<br>",
                                     "<strong>", "Reference Status: ", "</strong>", data$ReferenceSite, "<br>",
-                                    "<strong>", data$Char_Name, ": ", "</strong>", data$Result_Numeric_mod, " ", data$Result_Unit))  %>% 
+                                    "<strong>", data$Char_Name, ": ", "</strong>", data$Result_Numeric_mod, " ", data$Result_Unit))  |> 
     addLayersControl(
       baseGroups = c("Basic Map", "Terrain"),
       overlayGroups = c("REFERENCE", "MODERATELY DISTURBED", "MOST DISTURBED"),
-      options = layersControlOptions(collapsed = FALSE)) %>% 
+      options = layersControlOptions(collapsed = FALSE)) |> 
     addLegend(pal = pal,values = data$Result_Numeric_mod[data$Result_Numeric_mod <= (quantile(data$Result_Numeric_mod, 0.75) + 1.5 * 
                                                                                        IQR(data$Result_Numeric_mod))], position = "bottomright" ,title = paste0(data$Char_Name[1], " (" , data$Result_Unit[1], ")"))
 }

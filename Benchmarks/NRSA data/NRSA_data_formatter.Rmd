@@ -491,8 +491,25 @@ rm(list = c("samp_single_dates", "samp_mult_dates_5plus", "samp_mult_dates_under
 ```
 
 ```{r Filter data to match Benchmarks methods, and re-arrange columns to match AWQMS format}
-# NRSA <- NRSA |> 
-#   filter()
+NRSA_AWQMS <- NRSA_LONG |>
+  select(!c(SITE_ID,STRAHLER_ORDER,VISIT_NO,REACHCODE,YEAR,TYPE)) |> 
+  mutate(org_id = "USEPA") |> 
+  relocate(org_id, .before = everything()) |> 
+  rename(MLocID = UID,
+         StationDes = NAME,
+         Project = PROJECT,
+         Lat_DD = LAT_DD83,
+         Long_DD = LON_DD83,
+         Sample_Date = DATE_COL,
+         Name = Char_Name,
+         Result = Result_Numeric,
+         ReferenceSite = REF_STATUS) |> 
+  relocate(Sample_Date, .after = Long_DD) |> 
+  relocate(Name, .after = Sample_Date) |> 
+  relocate(Result, .after = Name) |> 
+  relocate(DAY, .after = everything())
+
+#write_xlsx(NRSA_AWQMS, path = paste0("~/BioMonORDEQ/Benchmarks/NRSA data/NRSA_AWQMS_", Sys.Date(), ".xlsx"))
 ```
 
 ```{r Clean up environment}
@@ -506,7 +523,7 @@ rm(list = c("NRSA0809_SI","NRSA1314_SI","NRSA1819_SI","NRSA2324_SI"))
 ```
 
 ```{r Map}
-NRSAmap <- leaflet(data = NRSA) |>
+NRSAmap <- leaflet(data = NRSA_wide) |>
   addProviderTiles("OpenStreetMap", group = "Basic Map") |> 
   addProviderTiles(providers$Esri.WorldTopoMap, group = "Terrain") |>
   addLayersControl(

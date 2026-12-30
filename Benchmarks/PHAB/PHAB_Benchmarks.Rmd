@@ -1,0 +1,405 @@
+---
+title: "PHAB_Benchmarks"
+author: "Sabine Berzins"
+date: "2026-12-11"
+output: html_document
+---
+
+```{r, setup}
+knitr::opts_knit$set(root.dir = "~/BioMonORDEQ/Benchmarks/PHAB/")
+```
+
+```{r Load packages}
+library(AWQMSdata) # Visit 'https://github.com/TravisPritchardODEQ/AWQMSdata' for installation instructions
+library(tidyverse)
+library(readxl)
+library(writexl)
+library(leaflet)
+library(leaflet.providers)
+library(RColorBrewer)
+library(lubridate)
+library(EnvStats)
+```
+
+```{r AWQMS data}
+# IMPORT WADEABLE STATIONS WITH A REFERENCE DESIGNATION FROM STATIONS DB
+stations <- query_stations()
+ref_stations <- stations |>
+  filter(ReferenceSite %in% c("REFERENCE" , "MODERATELY DISTURBED", "MOST DISTURBED")) |>
+  filter(Wade_Boat == "wadeable") |>
+  filter(MonLocType == 'River/Stream') |>
+  select(OrgID, MLocID, Lat_DD, Long_DD, IsFinal, STATE, EcoRegion3, Reachcode, Measure, QC_Comm, Permanent_Identifier,COMID, Wade_Boat)
+
+# RETRIEVE AWQMS DATA AT REF STATIONS
+# NOTE: DATA PULL CAN TAKE ~5-10 MINUTES; MUST BE CONNECTED TO VPN
+phab.all_ref <- AWQMSdata::AWQMS_Bio_Metrics(MLocID = ref_stations$MLocID)
+
+# MERGE CHEM AND REF STATIONS TABLE TO BRING IN REFERENCE STATUS AND COMID
+phab.all_ref <- inner_join(phab.all_ref, ref_stations, by = "MLocID") |> 
+  filter(Metric_Name %in% c("LRBS_BW5", "PCT_FN", "V1TM100", "XCDENBK", "XFC_ALL", "XPCMG", "XWD_RAT", "PCT_SAFN"))
+
+# These are the metrics that Shannon wanted to know about.
+# "LRBS_BW5" (RBS = fining or armoring)
+# "PCT_FN" 
+# "PCT_SAFN"  (fines, sand+fines)
+# "V1TM100" = LWD
+# "XCDENBK" = shade (densi)
+# "XFC_ALL"  = fish cover                        
+# "XPCMG"   = vegetative cover                            
+# "XWD_RAT" = width:depth ratio     
+
+# REMOVE UNWANTED DATA FROM FURTHER ANALYSIS
+
+phab.ref <- phab.all_ref |> 
+  filter(DQL != 'E') |> 
+  filter(COMID != '-99999' | !is.na(COMID), !MLocID %in% c("21793-ORDEQ","29937-ORDEQ")) |> # drop -99999 COMIDs (no representative watershed) and blank COMIDs, except two that check out fine upon review.
+  filter(MLocID != "25384-ORDEQ") |>  # Should be a -99999 COMID based on AT review
+  mutate(COMID = case_when(MLocID == "26932-ORDEQ" ~ 23673899, .default = COMID)) |> # More representative COMID based                                                                                        # on AT review
+  filter(!str_detect(QC_Comm, regex('Used closest COMID', ignore_case = TRUE))) |> # drop COMIDs where QC Comment says 'used closest'
+  mutate(Sample_Date = ymd(Sample_Date)) |>  # TRIM DATA TO LOW FLOW INDEX PERIOD (JUNE 1-OCTOBER 15) and >=1997 ONLY
+  filter((month(Sample_Date) > 6 | (month(Sample_Date) == 6 & day(Sample_Date) >= 1)) &
+           (month(Sample_Date) < 10 | (month(Sample_Date) == 10 & day(Sample_Date) <= 15))) |> 
+  filter(year(Sample_Date) >= '1997') |> 
+  mutate(DAY = yday(Sample_Date)) |> # Add 'Day' as a predictor
+  relocate(DAY, .after = Sample_Date) |> 
+  filter(!Act_Type == "Quality Control Field Replicate Habitat Assessment") |>  # Remove QC replicates (only use primary samples)
+  mutate(L3Eco = EcoRegion3) |>  # Hardcode L3Ecoregions as names
+  mutate(L3Eco = case_when(
+    L3Eco == "3" ~ "Willamette Valley",
+    L3Eco == "9" ~ "Eastern Cascades Slopes and Foothills",
+    L3Eco == "11" ~ "Blue Mountains",
+    L3Eco == "78" ~ "Klamath Mountains",
+    L3Eco == "1" ~ "Coast Range",
+    L3Eco == "4" ~ "Cascades",
+    L3Eco == "80" ~ "Northern Basin and Range",
+    L3Eco == "10" ~ "Columbia Plateau",
+    L3Eco == "12" ~ "Snake River Plain")) |> 
+  relocate(L3Eco, .before = EcoRegion3) |> 
+  select(-EcoRegion3) |> 
+  rename(L2Eco = EcoRegion2) |> 
+  mutate(Score = as.numeric(Score))
+```
+
+```{r Deal with duplicate sites}
+# RANDOMLY SELECT ONE SITE FROM SITES THAT WERE SAMPLED MORE THAN ONCE
+
+set.seed(42) # If you run random functions (sample_n() in this case), this will give the same result on subsequent runs.
+
+is_outlier <- function(x) {
+  Q1 <- quantile(x, 0.25, na.rm = TRUE)
+  Q3 <- quantile(x, 0.75, na.rm = TRUE)
+  IQR <- Q3 - Q1
+  lower_bound <- Q1 - 1.5 * IQR
+  upper_bound <- Q3 + 1.5 * IQR
+  # Return TRUE for outliers, FALSE otherwise
+  x < lower_bound | x > upper_bound
+}
+
+#1 If a site was sampled more than once per metric:
+
+# List sites that were sampled more than 5X per metric:
+samp_mult_dates_5plus <- phab.ref |> 
+  group_by(MLocID, Metric_Name) |> 
+  filter(n()>=5) |> 
+  arrange(MLocID,Metric_Name) |> 
+  filter(!is_outlier(Score)) |>  # Drop rows if the result is an outlier (outside of 1.5X the IQR for the available samples for that site and char).
+  sample_n(1) |> # Randomly select one sampling date per metric.
+  ungroup() 
+
+# Filter by parameter, sort by MLocID. Use this table to get a sense of which rows are being dropped in samp_mult_dates_5plus.
+# samp_mult_dates_5plus_checker <- phab.ref |>
+#   group_by(MLocID, Metric_Name) |>
+#   filter(n()>=5) |>
+#   mutate(outlier = is_outlier(Score)) |>
+#   arrange(MLocID,Metric_Name) |> 
+#   select(MLocID, StationDes,Sample_Date,Metric_Name,Score,outlier)
+
+# List sites that were sampled 2-4X per character and randomly select one.  
+samp_mult_dates_under5 <- phab.ref |> 
+  group_by(MLocID, Metric_Name) |> 
+  filter(n()>1 & n()<5) |> 
+  sample_n(1) |>  # randomly choose one sampling date.  For most recent, try slice(which.max(Sample_Date))
+  ungroup()
+
+# List sites that were sampled only one time per char.
+samp_single_dates <- phab.ref |> 
+  group_by(MLocID, Metric_Name) |> 
+  filter(n()==1) |> 
+  ungroup()
+
+# Join previous three tables together
+samp_dates <- rbind(samp_single_dates, samp_mult_dates_5plus, samp_mult_dates_under5)
+
+# RANDOMLY SELECT ONE SITE FROM SITES FROM SITES THAT SHARE A STREAM SEGMENT.  
+# Randomly select one site for sites that share a Reachcode.
+reach_mult <- samp_dates |>
+  group_by(Reachcode, Metric_Name) |>
+  filter(n()>1) |> 
+  sample_n(1) |> 
+  ungroup()
+
+# List sites that have only one sample per stream segment.
+reach_single <- samp_dates |>
+  group_by(Reachcode, Metric_Name) |>
+  filter(n()==1) |> 
+  ungroup()
+
+# Join the previous two tables together.
+phab.ref <- rbind(reach_mult, reach_single)
+
+#3:  COMID CHECK
+# There are some sites where there is more than one site/reachcode per COMID.  We should randomly select
+# one of those sites to keep in the dataset (so we don't have different water chem results for the same set of predictors.)
+# HOWEVER there are some misidentified COMIDs in the dataset, so these will need to be screened for each parameter. 
+
+# Make edits below if needed:
+# phab.ref <- phab.ref |> 
+#   mutate(COMID = ifelse(MLocID == '12868-ORDEQ', -99999, COMID)) |> 
+
+# List sites that have more than one COMID.  Randomly sample 1 site to keep.
+mult.comids <- phab.ref |> 
+  group_by(Metric_Name, COMID) |> 
+  filter(n() > 1) |> 
+  sample_n(1) |> 
+  ungroup()
+#filter(Metric_Name == 'Conductivity') # Look at this per each char and double-check COMIDs make sense.
+
+# List all sites with just 1 COMID.
+single.comids <- phab.ref |> 
+  group_by(Metric_Name, COMID) |> 
+  filter(n() == 1) |> 
+  ungroup()
+
+# Join the previous two tables together.
+phab.ref <- rbind(mult.comids, single.comids)
+
+# Remove extraneous columns 
+phab.ref <- phab.ref |> 
+    select(c(org_id, MLocID, Project, StationDes, Project, STATE,Lat_DD, Long_DD, Sample_Date, Metric_Name, 
+             Score,L2Eco, L3Eco,HUC8_Name, ReferenceSite, DAY, COMID))
+```
+
+```{r NRSA data - see Benchmarks > NRSA data > NRSA_data_formatter.Rmd}
+NRSA <- read_excel("~/BioMonORDEQ/Benchmarks/NRSA data/NRSA_AWQMS_2026-12-29.xlsx") |> 
+  filter(W_P == "PHAB") |> 
+  select(-W_P) |> 
+  mutate(MLocID = as.character(MLocID))
+
+PHAB <- bind_rows(NRSA,phab.ref) |> 
+  mutate(Metric_Name = coalesce(Name, Metric_Name), .keep = "unused") |>
+  mutate(Score = coalesce(Score, Result), .keep = "unused") |>
+  relocate(HUC8_Name, .after = L3Eco) |> 
+  relocate(COMID, .after = Score) |> 
+  relocate(DAY, .after = everything()) |> 
+  mutate(L2Eco = str_to_title(L2Eco)) # Title case for L2Eco
+```
+
+```{r Create Cal and Val datasets}
+# FOR EACH CHAR
+# Calculate sample quantiles for each char by L3 Ecoregion.
+PHAB <- PHAB |> 
+  group_by(Metric_Name, L3Eco) |> 
+  mutate(
+    quantile_category = case_when(
+      Score < quantile(Score, probs = 0.25, na.rm = TRUE) ~ "Q1",
+      Score >= quantile(Score, probs = 0.25, na.rm = TRUE) & Score < quantile(Score, probs = 0.50, na.rm = TRUE) ~ "Q2",
+      Score >= quantile(Score, probs = 0.50, na.rm = TRUE) & Score < quantile(Score, probs = 0.75, na.rm = TRUE) ~ "Q3",
+      Score >= quantile(Score, probs = 0.75, na.rm = TRUE) ~ "Q4")) |> 
+  mutate(cal_val_group = paste0(quantile_category, "_", L3Eco, "_", Metric_Name)) |> 
+  ungroup()
+
+set.seed(42) # If you run random functions (sample_n() in this case), this will give the same result on subsequent runs.
+# Randomly take half of samples and create CAL group.
+# Note:  Group sizes are not exactly equal. slice_sample uses 'floor' to round, which means that When specifying the proportion of rows to include 
+#   non-integer sizes are rounded down, so group a gets 0 rows.  In this case VAL has more rows than CAL.    
+
+PHAB_cal <- PHAB |> 
+  group_by(cal_val_group) |> 
+  slice_sample(prop=0.8, replace = FALSE) |> 
+  ungroup()
+
+# Take remaining samples and create VAL group  
+PHAB_val <- setdiff(PHAB,PHAB_cal)
+
+#Label groups 
+PHAB_val <- PHAB_val |> 
+  mutate(cal_val = 'VAL')
+PHAB_cal <- PHAB_cal |> 
+  mutate(cal_val = 'CAL')
+
+# Combine the previous two tables.
+PHAB_cal.val <- rbind(PHAB_val, PHAB_cal) |> 
+  mutate(ReferenceSite = case_when(
+    ReferenceSite == "?" ~ "UNKNOWN",
+    is.na(ReferenceSite) ~ "UNKNOWN",
+    .default = ReferenceSite)) |> 
+  mutate(L3Eco = factor(L3Eco, levels = c("Coast Range", "Willamette Valley", "Klamath Mountains", "Cascades",
+                "Eastern Cascades Slopes and Foothills", "Columbia Plateau", "Blue Mountains",
+                "Northern Basin and Range", "Snake River Plain"))) |> 
+  mutate(L2Eco = factor(L2Eco, levels = c("Marine West Coast Forest", "Western Cordillera", "Cold Deserts"))) |>  
+  mutate(ReferenceSite = factor(ReferenceSite, levels = c("REFERENCE", "MODERATELY DISTURBED",
+                                                          "MOST DISTURBED","UNKNOWN")))
+
+#write_xlsx(PHAB_cal.val, path = paste0("Benchmarks//PHAB//PHAB_cal.val_", Sys.Date(), ".xlsx")) 
+
+```
+
+```{r Clean up environment}
+rm(stations)
+rm(list = c('samp_mult_dates_5plus', 'samp_mult_dates_under5', 'samp_single_dates', 'samp_dates', 'reach_mult', 'reach_single', 'mult.comids', 'single.comids'))
+rm(list = c("PHAB_cal", "PHAB_val"))
+rm(list = c("ref_stations", "PHAB", "NRSA", "is_outlier"))
+```
+
+```{r Summarize results}
+
+#1: BY METRIC
+
+sum.metric <- PHAB_cal.val |>
+  dplyr::summarise(n.Samples = n(),
+                   minDate = min(Sample_Date),
+                   maxDate = max(Sample_Date), .by = c(Metric_Name, cal_val))
+
+view(sum.metric)
+
+#2: BY PARAMETER, REFERENCE STATUS
+sum.ref <- PHAB_cal.val |>
+  dplyr::summarise(n.Samples = n(),
+                   minDate = min(Sample_Date),
+                   maxDate = max(Sample_Date), .by = c(Metric_Name, ReferenceSite, cal_val))
+view(sum.ref)
+
+ggplot(sum.ref, aes(x = ReferenceSite, y = n.Samples, fill = cal_val)) +
+  geom_bar(position = "dodge", stat = "identity") +
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1)) + facet_wrap(~Metric_Name)
+
+#3: BY PARAMETER, REFERENCE STATUS, AND ECOREGION LEVEL 3
+sum.eco <- PHAB_cal.val |>
+  dplyr::summarise(n.Samples = n(),
+                   minDate = min(Sample_Date),
+                   maxDate = max(Sample_Date), .by = c(L3Eco, ReferenceSite, Metric_Name, cal_val))
+
+view(sum.eco)
+
+ggplot(sum.eco, aes(x = ReferenceSite, y = n.Samples, fill = cal_val)) +
+  geom_bar(position = "dodge", stat = "identity") +
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1)) + facet_wrap(~L3Eco)
+
+#4: BY YEAR AND PARAMETER
+sum.year <- PHAB_cal.val |> 
+  group_by(Year = (year(Sample_Date)), Metric_Name) |> 
+  dplyr::summarise(n.Samples = n(), .groups = "drop_last")
+view(sum.year)
+
+ggplot(sum.year, aes(x = Year, y = n.Samples, fill = Metric_Name)) +
+  geom_bar(position = "dodge", stat = "identity") +
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1)) +
+  xlim(1995, 2025) 
+
+#5: HOW MANY PARAMS PER SITE?
+sum.chars <- PHAB_cal.val |> 
+  dplyr::summarise(n.chars = n_distinct(Metric_Name), .by = MLocID)
+view(sum.chars)
+
+#6: SUMMARY STATS BY ECOREGION
+sum.stats <- PHAB_cal.val |> 
+  dplyr::summarize(n.Samples = n(),
+                   mean = mean(Score),
+                   median = median(Score),
+                   min = min(Score),
+                   max = max(Score), 
+                   sd = sd(Score),
+                   .by = c(Metric_Name, L3Eco, cal_val))
+
+view(sum.stats)
+
+#7: SUMMARY STATS BY ECOREGION AND REF STATUS
+sum.stats.ref <- PHAB_cal.val |> 
+  dplyr::summarize(mean = mean(Score),
+                   median = median(Score),
+                   min = min(Score),
+                   max = max(Score), 
+                   sd = sd(Score),
+                   count = n(),
+                   .by = c(L3Eco, ReferenceSite, Metric_Name, cal_val))
+view(sum.stats.ref)
+
+# MAP
+
+# Single dot for each reference site with water chemistry data (site may have been sampled multiple times):
+labs <- c("Reference", "Moderately disturbed", "Most disturbed", "Unknown")
+gry <- c("#1d9633", "#ff9100", "#e00707", "blue")
+refpal <- colorFactor(gry, domain = PHAB_cal.val$ReferenceSite)
+
+refmap <- leaflet(data = PHAB_cal.val) |>
+  addProviderTiles("OpenStreetMap", group = "Basic Map") |> 
+  addProviderTiles(providers$Esri.WorldTopoMap, group = "Terrain") |>
+  addLayersControl(
+    baseGroups = c("Basic Map", "Terrain"),
+    overlayGroups = c("REFERENCE", "MODERATELY DISTURBED", "MOST DISTURBED", "UNKNOWN"),
+    options = layersControlOptions(collapsed = FALSE)) |> 
+  setView(lng = -120.5583, lat =44.0671, zoom =6.4) |>
+  addCircleMarkers(lng = ~Long_DD, lat = ~Lat_DD, group = ~ReferenceSite, fillColor = refpal(PHAB_cal.val$ReferenceSite), stroke = TRUE,
+                   color = "#000", weight = 0.5, fillOpacity = 2, radius = 3, 
+                   popup = paste0("<strong>", "MLocID: ","</strong>", PHAB_cal.val$MLocID, "<br>",
+                                  "<strong>", "Station Description: ", "</strong>", PHAB_cal.val$StationDes, "<br>",
+                                  "<strong>", "Level 3 Ecoregion: ", "</strong>", PHAB_cal.val$L3Eco, "<br>",
+                                  "<strong>", "Reference Status: ", "</strong>", PHAB_cal.val$ReferenceSite, "<br>")) |> 
+  addLegend(colors = gry, labels = labs,position = "bottomright",
+            title = paste0("Sites with WQ & a reference designation<br>N = ",length(unique(PHAB_cal.val$MLocID)), " unique MLocIDs"), opacity = 1)
+refmap # Print map
+
+#-----------------------------------------------------------------------------------------------------------------------------------------------------
+# PLOTS AND MAPS BY INDIVIDUAL CHARS:
+# BOX PLOT FUNCTION
+boxp <- function(data, x, y, fill) {
+  ggplot(data, aes(x = {{x}},y = {{y}}, fill = {{fill}})) +
+    geom_boxplot(outlier.size = 0.9) +
+    facet_grid(~L3Eco, labeller = label_wrap_gen(width = 18)) +
+    labs(x = "Reference Status", y = c(data$Metric_Name)) + #automatic axis labeling
+    #geom_hline(yintercept = data$MRLValue, linetype = "dashed", color = "red") + #MRL horizontal reference line
+    theme(axis.text.x = element_text(angle = 90, hjust = 0.95, vjust = 0.5)) +
+    stat_n_text()
+}
+
+# "LRBS_BW5" (RBS = fining or armoring)
+LRBS_BW5 <- subset(PHAB_cal.val, PHAB_cal.val$Metric_Name == "LRBS_BW5")
+boxp(LRBS_BW5, ReferenceSite, Score, cal_val) 
+boxp(LRBS_BW5, org_id, Score, cal_val)
+
+# "PCT_FN" 
+PCT_FN <- subset(PHAB_cal.val, PHAB_cal.val$Metric_Name == "PCT_FN")
+boxp(PCT_FN, ReferenceSite, Score, cal_val) 
+boxp(PCT_FN, org_id, Score, cal_val)
+
+# "PCT_SAFN"  (fines, sand+fines)
+PCT_SAFN <- subset(PHAB_cal.val, PHAB_cal.val$Metric_Name == "PCT_SAFN")
+boxp(PCT_SAFN, ReferenceSite, Score, cal_val) 
+boxp(PCT_SAFN, org_id, Score, cal_val)
+
+# "V1TM100" = LWD
+V1TM100 <- subset(PHAB_cal.val, PHAB_cal.val$Metric_Name == "V1TM100")
+boxp(V1TM100, ReferenceSite, Score, cal_val) 
+boxp(V1TM100, org_id, Score, cal_val)
+
+# "XCDENBK" = shade (densi)
+XCDENBK <- subset(PHAB_cal.val, PHAB_cal.val$Metric_Name == "XCDENBK")
+boxp(XCDENBK, ReferenceSite, Score, cal_val) 
+boxp(XCDENBK, org_id, Score, cal_val)
+
+# "XFC_ALL"  = fish cover   
+XFC_ALL <- subset(PHAB_cal.val, PHAB_cal.val$Metric_Name == "XFC_ALL")
+boxp(XFC_ALL, ReferenceSite, Score, cal_val) 
+boxp(XFC_ALL, org_id, Score, cal_val)
+
+# "XPCMG"   = vegetative cover
+XPCMG <- subset(PHAB_cal.val, PHAB_cal.val$Metric_Name == "XPCMG")
+boxp(XPCMG, ReferenceSite, Score, cal_val) 
+boxp(XPCMG, org_id, Score, cal_val)
+
+# "XWD_RAT" = width:depth ratio 
+XWD_RAT <- subset(PHAB_cal.val, PHAB_cal.val$Metric_Name == "XWD_RAT")
+boxp(XWD_RAT, ReferenceSite, Score, cal_val) 
+boxp(XWD_RAT, org_id, Score, cal_val)
+```
+

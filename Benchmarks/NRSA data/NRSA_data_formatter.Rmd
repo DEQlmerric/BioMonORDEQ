@@ -418,20 +418,33 @@ NRSA_wide <- NRSA_all |>
   left_join (NRSA_COMIDs, by = "UID") |> 
   relocate(COMID, .after = REACHCODE) 
 
+# Adam reviewed COMIDs 12/2026 and there are some that need to be changed based on review.
+# (To a more representative COMID or to -99999)
+NRSA_wide <- NRSA_wide |>
+  mutate(COMID = case_when(UID == "15851" ~ 23844811, .default = COMID)) |>
+  mutate(COMID = case_when(UID == "1003608" ~ 23920580, .default = COMID)) |>
+  mutate(COMID = case_when(UID == "1003956" ~ 23251211, .default = COMID)) |>
+  mutate(COMID = case_when(UID == "1003993" ~ 10772036, .default = COMID)) |>
+  mutate(COMID = case_when(UID == "2023368" ~ 23881748, .default = COMID)) |>
+  mutate(COMID = case_when(UID == "2024250" ~ 23844811, .default = COMID)) |>
+  filter(!UID %in% c("2024250","2014247","11037","2023844","2014116","2012638","2021962")) |>  # Drop what should
+                                                                                              #   be -99999s
+  mutate(COMID = case_when(UID == "1004774" | UID == "2013001" ~ 23428646, .default = COMID))
+ 
 # SYB note this will have to be ammended once we figure out what to do with QA flags and COND discrepancies!!
 NRSA_WATER_LONG <- NRSA_wide |> 
   select(UID:COMID,CHLORIDE_RESULT:TURB_RESULT,DO_FIELD) |> 
   mutate(W_P ="WATER") |> 
   pivot_longer(cols=CHLORIDE_RESULT:DO_FIELD,names_to = "Char_Name", values_to="Result_Numeric")
   
-PHAB_WATER_LONG <- NRSA_wide |>
+NRSA_PHAB_LONG <- NRSA_wide |>
   select(c(UID:COMID,LRBS_BW5:XWD_RAT)) |> 
   mutate(W_P ="PHAB") |> 
   pivot_longer(cols=LRBS_BW5:XWD_RAT,names_to = "Char_Name", values_to="Result_Numeric")
 
-NRSA <- rbind(NRSA_WATER_LONG, PHAB_WATER_LONG)
+NRSA <- rbind(NRSA_WATER_LONG, NRSA_PHAB_LONG)
   
-rm(list = c("missing_wadeable", "NRSA_COMIDs","NRSA_WATER_LONG","PHAB_WATER_LONG"))
+rm(list = c("missing_wadeable", "NRSA_COMIDs","NRSA_WATER_LONG","NRSA_PHAB_LONG"))
 ```
 
 ```{r Duplicate sites}

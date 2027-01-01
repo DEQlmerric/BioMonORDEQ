@@ -1,5 +1,5 @@
 ---
-title: "PHAB_Benchmarks"
+title: "PHAB_Benchmarks data prep"
 author: "Sabine Berzins"
 date: "2026-12-11"
 output: html_document
@@ -9,7 +9,21 @@ output: html_document
 knitr::opts_knit$set(root.dir = "~/BioMonORDEQ/Benchmarks/PHAB/")
 ```
 
-```{r Load packages}
+```{r Info and Load packages}
+
+# This script formats PHAB AWQMS data and joins it with pre-formatted NRSA data, creates a dataset with CAL and VAL samples, and then pulls StreamCat variables for all 
+# sites. The resulting data table can then be used to create random forest models for each PHAB metric.
+
+# These are the metrics that Shannon wanted to know about.
+# "LRBS_BW5" (RBS = fining or armoring)
+# "PCT_FN" 
+# "PCT_SAFN"  (fines, sand+fines)
+# "V1TM100" = LWD
+# "XCDENBK" = shade (densi)
+# "XFC_ALL"  = fish cover                        
+# "XPCMG"   = vegetative cover                            
+# "XWD_RAT" = width:depth ratio  
+
 library(AWQMSdata) # Visit 'https://github.com/TravisPritchardODEQ/AWQMSdata' for installation instructions
 library(tidyverse)
 library(readxl)
@@ -19,6 +33,7 @@ library(leaflet.providers)
 library(RColorBrewer)
 library(lubridate)
 library(EnvStats)
+library(StreamCatTools) 
 ```
 
 ```{r AWQMS data}
@@ -38,21 +53,12 @@ phab.all_ref <- AWQMSdata::AWQMS_Bio_Metrics(MLocID = ref_stations$MLocID)
 phab.all_ref <- inner_join(phab.all_ref, ref_stations, by = "MLocID") |> 
   filter(Metric_Name %in% c("LRBS_BW5", "PCT_FN", "V1TM100", "XCDENBK", "XFC_ALL", "XPCMG", "XWD_RAT", "PCT_SAFN"))
 
-# These are the metrics that Shannon wanted to know about.
-# "LRBS_BW5" (RBS = fining or armoring)
-# "PCT_FN" 
-# "PCT_SAFN"  (fines, sand+fines)
-# "V1TM100" = LWD
-# "XCDENBK" = shade (densi)
-# "XFC_ALL"  = fish cover                        
-# "XPCMG"   = vegetative cover                            
-# "XWD_RAT" = width:depth ratio     
-
 # REMOVE UNWANTED DATA FROM FURTHER ANALYSIS
 
 phab.ref <- phab.all_ref |> 
   filter(DQL != 'E') |> 
-  filter(COMID != '-99999' | !is.na(COMID), !MLocID %in% c("21793-ORDEQ","29937-ORDEQ")) |> # drop -99999 COMIDs (no representative watershed) and blank COMIDs, except two that check out fine upon review.
+  filter(!(COMID == '-99999') | MLocID %in% c("21793-ORDEQ","29937-ORDEQ")) |> # drop -99999 COMIDs (no representative watershed), except two that check out fine upon review.
+  filter(!is.na(COMID)) |> 
   filter(MLocID != "25384-ORDEQ") |>  # Should be a -99999 COMID based on AT review
   mutate(COMID = case_when(MLocID == "26932-ORDEQ" ~ 23673899, .default = COMID)) |> # More representative COMID based                                                                                        # on AT review
   filter(!str_detect(QC_Comm, regex('Used closest COMID', ignore_case = TRUE))) |> # drop COMIDs where QC Comment says 'used closest'
@@ -62,6 +68,8 @@ phab.ref <- phab.all_ref |>
   filter(year(Sample_Date) >= '1997') |> 
   mutate(DAY = yday(Sample_Date)) |> # Add 'Day' as a predictor
   relocate(DAY, .after = Sample_Date) |> 
+  mutate(YEAR = year(Sample_Date)) |> 
+  relocate(YEAR, .after= DAY) |> 
   filter(!Act_Type == "Quality Control Field Replicate Habitat Assessment") |>  # Remove QC replicates (only use primary samples)
   mutate(L3Eco = EcoRegion3) |>  # Hardcode L3Ecoregions as names
   mutate(L3Eco = case_when(
@@ -95,7 +103,7 @@ is_outlier <- function(x) {
   x < lower_bound | x > upper_bound
 }
 
-#1 If a site was sampled more than once per metric:
+# If a site was sampled more than once per metric:
 
 # List sites that were sampled more than 5X per metric:
 samp_mult_dates_5plus <- phab.ref |> 
@@ -130,7 +138,8 @@ samp_single_dates <- phab.ref |>
 # Join previous three tables together
 samp_dates <- rbind(samp_single_dates, samp_mult_dates_5plus, samp_mult_dates_under5)
 
-# RANDOMLY SELECT ONE SITE FROM SITES FROM SITES THAT SHARE A STREAM SEGMENT.  
+# RANDOMLY SELECT ONE SITE FROM SITES FROM SITES THAT SHARE A STREAM SEGMENT. 
+
 # Randomly select one site for sites that share a Reachcode.
 reach_mult <- samp_dates |>
   group_by(Reachcode, Metric_Name) |>
@@ -147,7 +156,7 @@ reach_single <- samp_dates |>
 # Join the previous two tables together.
 phab.ref <- rbind(reach_mult, reach_single)
 
-#3:  COMID CHECK
+# COMID CHECK
 # There are some sites where there is more than one site/reachcode per COMID.  We should randomly select
 # one of those sites to keep in the dataset (so we don't have different water chem results for the same set of predictors.)
 # HOWEVER there are some misidentified COMIDs in the dataset, so these will need to be screened for each parameter. 
@@ -156,13 +165,13 @@ phab.ref <- rbind(reach_mult, reach_single)
 # phab.ref <- phab.ref |> 
 #   mutate(COMID = ifelse(MLocID == '12868-ORDEQ', -99999, COMID)) |> 
 
-# List sites that have more than one COMID.  Randomly sample 1 site to keep.
+# List sites that have more than one COMID. Randomly sample 1 site to keep.
 mult.comids <- phab.ref |> 
   group_by(Metric_Name, COMID) |> 
   filter(n() > 1) |> 
   sample_n(1) |> 
   ungroup()
-#filter(Metric_Name == 'Conductivity') # Look at this per each char and double-check COMIDs make sense.
+#filter(Metric_Name == 'LRBS_BW5') # Look at this per each metric and double-check COMIDs make sense.
 
 # List all sites with just 1 COMID.
 single.comids <- phab.ref |> 
@@ -171,11 +180,8 @@ single.comids <- phab.ref |>
   ungroup()
 
 # Join the previous two tables together.
-phab.ref <- rbind(mult.comids, single.comids)
-
-# Remove extraneous columns 
-phab.ref <- phab.ref |> 
-    select(c(org_id, MLocID, Project, StationDes, Project, STATE,Lat_DD, Long_DD, Sample_Date, Metric_Name, 
+phab.ref_no.dupes <- rbind(mult.comids, single.comids) |> 
+    select(c(org_id, MLocID, Project, StationDes, Project, STATE,Lat_DD, Long_DD, Sample_Date, YEAR, Metric_Name, 
              Score,L2Eco, L3Eco,HUC8_Name, ReferenceSite, DAY, COMID))
 ```
 
@@ -183,15 +189,38 @@ phab.ref <- phab.ref |>
 NRSA <- read_excel("~/BioMonORDEQ/Benchmarks/NRSA data/NRSA_AWQMS_2026-12-29.xlsx") |> 
   filter(W_P == "PHAB") |> 
   select(-W_P) |> 
-  mutate(MLocID = as.character(MLocID))
+  mutate(MLocID = as.character(MLocID)) |> 
+  mutate(YEAR = year(Sample_Date)) |> 
+  relocate(YEAR, .after= DAY) 
 
-PHAB <- bind_rows(NRSA,phab.ref) |> 
+PHAB <- bind_rows(NRSA,phab.ref_no.dupes) |> 
   mutate(Metric_Name = coalesce(Name, Metric_Name), .keep = "unused") |>
   mutate(Score = coalesce(Score, Result), .keep = "unused") |>
   relocate(HUC8_Name, .after = L3Eco) |> 
   relocate(COMID, .after = Score) |> 
   relocate(DAY, .after = everything()) |> 
   mutate(L2Eco = str_to_title(L2Eco)) # Title case for L2Eco
+```
+
+```{r More Dupes }
+# There are some sites where DEQ and EPA each sampled them at different times.
+
+# List sites that have more than one COMID.  Randomly sample 1 site to keep per cal/val.
+mult.comids2 <- PHAB |> 
+  group_by(Metric_Name,COMID) |> 
+  filter(n() > 1) |> 
+  sample_n(1) |> 
+  ungroup()
+#filter(Metric_Name == 'Conductivity') # Look at this per each char and double-check COMIDs make sense.
+
+# List all sites with just 1 COMID.
+single.comids2 <- PHAB |> 
+  group_by(Metric_Name, COMID) |> 
+  filter(n() == 1) |> 
+  ungroup()
+
+# Join the previous two tables together.
+PHAB <- rbind(mult.comids2, single.comids2)
 ```
 
 ```{r Create Cal and Val datasets}
@@ -238,7 +267,8 @@ PHAB_cal.val <- rbind(PHAB_val, PHAB_cal) |>
                 "Northern Basin and Range", "Snake River Plain"))) |> 
   mutate(L2Eco = factor(L2Eco, levels = c("Marine West Coast Forest", "Western Cordillera", "Cold Deserts"))) |>  
   mutate(ReferenceSite = factor(ReferenceSite, levels = c("REFERENCE", "MODERATELY DISTURBED",
-                                                          "MOST DISTURBED","UNKNOWN")))
+                                                          "MOST DISTURBED","UNKNOWN"))) |> 
+  select(-c(quantile_category, cal_val_group))
 
 #write_xlsx(PHAB_cal.val, path = paste0("Benchmarks//PHAB//PHAB_cal.val_", Sys.Date(), ".xlsx")) 
 
@@ -246,7 +276,7 @@ PHAB_cal.val <- rbind(PHAB_val, PHAB_cal) |>
 
 ```{r Clean up environment}
 rm(stations)
-rm(list = c('samp_mult_dates_5plus', 'samp_mult_dates_under5', 'samp_single_dates', 'samp_dates', 'reach_mult', 'reach_single', 'mult.comids', 'single.comids'))
+rm(list = c('samp_mult_dates_5plus', 'samp_mult_dates_under5', 'samp_single_dates', 'samp_dates', 'reach_mult', 'reach_single', 'mult.comids', 'single.comids','mult.comids2','single.comids2'))
 rm(list = c("PHAB_cal", "PHAB_val"))
 rm(list = c("ref_stations", "PHAB", "NRSA", "is_outlier"))
 ```
@@ -260,14 +290,11 @@ sum.metric <- PHAB_cal.val |>
                    minDate = min(Sample_Date),
                    maxDate = max(Sample_Date), .by = c(Metric_Name, cal_val))
 
-view(sum.metric)
-
 #2: BY PARAMETER, REFERENCE STATUS
 sum.ref <- PHAB_cal.val |>
   dplyr::summarise(n.Samples = n(),
                    minDate = min(Sample_Date),
                    maxDate = max(Sample_Date), .by = c(Metric_Name, ReferenceSite, cal_val))
-view(sum.ref)
 
 ggplot(sum.ref, aes(x = ReferenceSite, y = n.Samples, fill = cal_val)) +
   geom_bar(position = "dodge", stat = "identity") +
@@ -277,29 +304,26 @@ ggplot(sum.ref, aes(x = ReferenceSite, y = n.Samples, fill = cal_val)) +
 sum.eco <- PHAB_cal.val |>
   dplyr::summarise(n.Samples = n(),
                    minDate = min(Sample_Date),
-                   maxDate = max(Sample_Date), .by = c(L3Eco, ReferenceSite, Metric_Name, cal_val))
+                   maxDate = max(Sample_Date), .by = c(L3Eco, Metric_Name, cal_val)) |> 
+  arrange(L3Eco)
 
-view(sum.eco)
-
-ggplot(sum.eco, aes(x = ReferenceSite, y = n.Samples, fill = cal_val)) +
+ggplot(sum.eco, aes(x = L3Eco, y = n.Samples, fill = cal_val)) +
   geom_bar(position = "dodge", stat = "identity") +
-  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1)) + facet_wrap(~L3Eco)
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1)) 
 
 #4: BY YEAR AND PARAMETER
 sum.year <- PHAB_cal.val |> 
   group_by(Year = (year(Sample_Date)), Metric_Name) |> 
   dplyr::summarise(n.Samples = n(), .groups = "drop_last")
-view(sum.year)
 
 ggplot(sum.year, aes(x = Year, y = n.Samples, fill = Metric_Name)) +
   geom_bar(position = "dodge", stat = "identity") +
   theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1)) +
-  xlim(1995, 2025) 
+  xlim(1995, 2026) 
 
 #5: HOW MANY PARAMS PER SITE?
 sum.chars <- PHAB_cal.val |> 
-  dplyr::summarise(n.chars = n_distinct(Metric_Name), .by = MLocID)
-view(sum.chars)
+  dplyr::summarise(n.chars = n_distinct(Metric_Name), .by = c(MLocID,StationDes,Sample_Date))
 
 #6: SUMMARY STATS BY ECOREGION
 sum.stats <- PHAB_cal.val |> 
@@ -311,8 +335,6 @@ sum.stats <- PHAB_cal.val |>
                    sd = sd(Score),
                    .by = c(Metric_Name, L3Eco, cal_val))
 
-view(sum.stats)
-
 #7: SUMMARY STATS BY ECOREGION AND REF STATUS
 sum.stats.ref <- PHAB_cal.val |> 
   dplyr::summarize(mean = mean(Score),
@@ -322,7 +344,6 @@ sum.stats.ref <- PHAB_cal.val |>
                    sd = sd(Score),
                    count = n(),
                    .by = c(L3Eco, ReferenceSite, Metric_Name, cal_val))
-view(sum.stats.ref)
 
 # MAP
 
@@ -346,7 +367,7 @@ refmap <- leaflet(data = PHAB_cal.val) |>
                                   "<strong>", "Level 3 Ecoregion: ", "</strong>", PHAB_cal.val$L3Eco, "<br>",
                                   "<strong>", "Reference Status: ", "</strong>", PHAB_cal.val$ReferenceSite, "<br>")) |> 
   addLegend(colors = gry, labels = labs,position = "bottomright",
-            title = paste0("Sites with WQ & a reference designation<br>N = ",length(unique(PHAB_cal.val$MLocID)), " unique MLocIDs"), opacity = 1)
+            title = paste0("Sites with PHAB & a reference designation<br>N = ",length(unique(PHAB_cal.val$MLocID)), " unique MLocIDs"), opacity = 1)
 refmap # Print map
 
 #-----------------------------------------------------------------------------------------------------------------------------------------------------
@@ -401,5 +422,511 @@ boxp(XPCMG, org_id, Score, cal_val)
 XWD_RAT <- subset(PHAB_cal.val, PHAB_cal.val$Metric_Name == "XWD_RAT")
 boxp(XWD_RAT, ReferenceSite, Score, cal_val) 
 boxp(XWD_RAT, org_id, Score, cal_val)
+
+common_obs <- Reduce(dplyr::intersect, list(LRBS_BW5$MLocID, PCT_FN$MLocID, PCT_SAFN$MLocID, V1TM100$MLocID, XCDENBK$MLocID, XFC_ALL$MLocID, XPCMG$MLocID, XWD_RAT$MLocID))
+
+```
+ 
+```{r Get StreamCat data}
+
+#>   Weber M, Hill R, Markley S, Hudson T, Brookes A (2026).
+#>   _StreamCatTools: Tools for Working with 'StreamCat' and 'LakeCat'
+#>   Data_. R package version 0.12.0,
+#>   <https://usepa.github.io/StreamCatTools/>.
+
+# First time download 
+# SC_ws <- sc_get_data(unique(PHAB_cal.val$COMID), aoi = 'ws', metric = 'all')
+# SC_other <- sc_get_data(unique(PHAB_cal.val$COMID), aoi = 'other', metric = 'all')
+# SC_rp100 <- sc_get_data(unique(PHAB_cal.val$COMID), aoi = 'wsrp100', metric = 'all')
+
+# Saved files (so you don't have to wait for the download every time)
+SC_ws <- read_excel("~/BioMonORDEQ/Benchmarks/StreamCat data/SC_ws_2026-12-30.xlsx") |> 
+  select(-c(chemws,connws,habtws,sedws,tempws)) # Remove indexes
+SC_other <- read_excel("~/BioMonORDEQ/Benchmarks/StreamCat data/SC_other_2026-12-30.xlsx") |> 
+  select(-c(prg_bmmi0809,ici,iwi,nars_region,nrsa_frame)) # Remove indexes, NARS columns
+SC_rp100 <- read_excel("~/BioMonORDEQ/Benchmarks/StreamCat data/SC_rp100_2026-12-30.xlsx") 
+
+StreamCat <- inner_join(SC_ws, SC_other, by = "comid") |> 
+  #inner_join(SC_rp100, by = "comid") |> 
+  (\(x) select(x, sort(names(x))))() |>  # alphabetize columns
+  relocate(comid, .before = everything()) |> 
+  # drop any year columns prior to 1997
+  select(!contains(c("1981","1982","1983","1984","1985","1986","1987","1988","1989","1990","1991","1992","1993","1994","1995","1996"))) |> 
+  rename(COMID = comid)
+
+ rm(list = c("SC_ws", "SC_other", "SC_rp100")) 
+```
+ 
+```{r Pick the right year based on sampling date (for SC vars that had many years of data available)}
+
+# Years are 2008, 2009, 2013, 2014 
+vars <- c("mast", "msst", "mwst")
+result_df <- left_join(PHAB_cal.val, StreamCat, by = "COMID")
+
+for (v in vars) {
+  col_2008 <- paste0(v, "2008")
+  col_2009 <- paste0(v, "2009")
+  col_2013 <- paste0(v, "2013")
+  col_2014 <- paste0(v, "2014")
+  new_col  <- paste0(v, "_year")
+  
+  result_df <- result_df |>
+    mutate(
+      "{new_col}" := case_when(
+        YEAR <= 2008 ~ .data[[col_2008]],
+        YEAR >= 2009 & YEAR < 2013 ~ .data[[col_2009]],
+        YEAR == 2013 ~ .data[[col_2013]],
+        YEAR >= 2014 ~ .data[[col_2014]]))
+}
+
+temperature <- result_df |>
+  select(COMID, Sample_Date, Metric_Name, ends_with("_year")) |> 
+  arrange(COMID,Metric_Name,Sample_Date) 
+  
+
+# Years are 2001, 2004, 2006, 2008, 2011, 2013, 2016, 2019
+vars <- c("pctagslphigh","pctagslpmid","pctbl","pctconif","pctcrop","pctdecid","pctgrs","pcthay",
+          "pcthbwet","pctice","pctimp","pctimpslphigh","pctimpslpmid","pctmxfst","pctow","pctshrb",
+          "pcturbhi","pcturblo","pcturbmd","pcturbop","pctwdwet")
+result_df <- left_join(PHAB_cal.val, StreamCat, by = "COMID")
+
+for (v in vars) {
+  col01 <- paste0(v,"2001ws")
+  col04 <- paste0(v,"2004ws")
+  col06 <- paste0(v,"2006ws")
+  col08 <- paste0(v,"2008ws")
+  col11 <- paste0(v,"2011ws")
+  col13 <- paste0(v,"2013ws")
+  col16 <- paste0(v,"2016ws")
+  col19 <- paste0(v,"2019ws")
+  new_col  <- paste0(v, "_year")
+  
+  result_df <- result_df |>
+    mutate(
+      "{new_col}" := case_when(
+        YEAR <= 2001 ~ .data[[col01]],
+        YEAR > 2001 & YEAR < 2004 ~ .data[[col01]],
+        YEAR == 2004 ~ .data[[col04]],
+        YEAR > 2004 & YEAR < 2006 ~ .data[[col04]], 
+        YEAR == 2006 ~ .data[[col06]],
+        YEAR > 2006 & YEAR < 2008 ~ .data[[col06]], 
+        YEAR ==  2008 ~ .data[[col08]],
+        
+        YEAR > 2008 & YEAR < 2011 ~ .data[[col08]], 
+        YEAR == 2011 ~ .data[[col11]],
+        YEAR > 2011 & YEAR < 2013 ~ .data[[col11]], 
+        YEAR ==  2013 ~ .data[[col13]],
+        
+        YEAR > 2013 & YEAR < 2016 ~ .data[[col13]], 
+        YEAR == 2016 ~ .data[[col16]],
+        YEAR > 2016 & YEAR < 2019 ~ .data[[col16]], 
+        YEAR >=  2019 ~ .data[[col19]]))
+}
+
+landcover <- result_df |>
+  select(COMID, Sample_Date, Metric_Name, ends_with("_year")) |> 
+  arrange(COMID,Metric_Name,Sample_Date)
+
+# Years are 1984-2018
+vars <- c("pctburnarea","pcthighsev","pctincvegresp","pctlowsev","pctmodsev","pctnonprocmask","pctundsev")
+result_df <- left_join(PHAB_cal.val, StreamCat, by = "COMID")
+
+for (v in vars) {
+  col97 <- paste0(v,"1997ws")
+  col98 <- paste0(v,"1998ws")
+  col99 <- paste0(v,"1999ws")
+  col00 <- paste0(v,"2000ws")
+  col01 <- paste0(v,"2001ws")
+  col02 <- paste0(v,"2002ws")
+  col03 <- paste0(v,"2003ws")
+  col04 <- paste0(v,"2004ws")
+  col05 <- paste0(v,"2005ws")
+  col06 <- paste0(v,"2006ws")
+  col07 <- paste0(v,"2007ws")
+  col08 <- paste0(v,"2008ws")
+  col09 <- paste0(v,"2009ws")
+  col10 <- paste0(v,"2010ws")
+  col11 <- paste0(v,"2011ws")
+  col12 <- paste0(v,"2012ws")
+  col13 <- paste0(v,"2013ws")
+  col14 <- paste0(v,"2014ws")
+  col15 <- paste0(v,"2015ws")
+  col16 <- paste0(v,"2016ws")
+  col17 <- paste0(v,"2017ws")
+  col18 <- paste0(v,"2018ws")
+  new_col  <- paste0(v, "_year")
+  
+  result_df <- result_df |>
+    mutate(
+      "{new_col}" := case_when(
+          YEAR == 1997~ .data[[col97]],
+          YEAR == 1998~ .data[[col98]],
+          YEAR == 1999~ .data[[col99]],
+          YEAR == 2000~ .data[[col00]],
+          YEAR == 2001~ .data[[col01]],
+          YEAR == 2002~ .data[[col02]],
+          YEAR == 2003~ .data[[col03]],
+          YEAR == 2004~ .data[[col04]],
+          YEAR == 2005~ .data[[col05]],
+          YEAR == 2006~ .data[[col06]],
+          YEAR == 2007~ .data[[col07]],
+          YEAR == 2008~ .data[[col08]],
+          YEAR == 2009~ .data[[col09]],
+          YEAR == 2010~ .data[[col10]],
+          YEAR == 2011~ .data[[col11]],
+          YEAR == 2012~ .data[[col12]],
+          YEAR == 2013~ .data[[col13]],
+          YEAR == 2014~ .data[[col14]],
+          YEAR == 2015~ .data[[col15]],
+          YEAR == 2016~ .data[[col16]],
+          YEAR == 2017~ .data[[col17]],
+          YEAR == 2018~ .data[[col18]],
+          YEAR >= 2018~ .data[[col18]]))
+}
+
+fire <- result_df |>
+  select(COMID, Sample_Date, Metric_Name, ends_with("_year")) |> 
+  arrange(COMID,Metric_Name,Sample_Date)
+
+# Years are 2008-2009
+vars <- c("precip","tmean")
+result_df <- left_join(PHAB_cal.val, StreamCat, by = "COMID")
+
+for (v in vars) {
+  col08 <- paste0(v,"2008ws")
+  col09 <- paste0(v,"2009ws")
+  new_col  <- paste0(v, "_year")
+  
+  result_df <- result_df |>
+    mutate(
+      "{new_col}" := case_when(
+          YEAR <= 2007~ .data[[col08]],
+          YEAR == 2008~ .data[[col08]],
+          YEAR == 2009~ .data[[col09]],
+          YEAR >= 2009~ .data[[col09]]))
+}
+
+prism <- result_df |>
+  select(COMID, Sample_Date, Metric_Name, ends_with("_year")) |> 
+  arrange(COMID,Metric_Name,Sample_Date)
+
+# Years are 1987-2017
+
+vars <- c("n_leg_","p_leg_")
+result_df <- left_join(PHAB_cal.val, StreamCat, by = "COMID")
+
+for (v in vars) {
+  col97 <- paste0(v,"1997ws")
+  col98 <- paste0(v,"1998ws")
+  col99 <- paste0(v,"1999ws")
+  col00 <- paste0(v,"2000ws")
+  col01 <- paste0(v,"2001ws")
+  col02 <- paste0(v,"2002ws")
+  col03 <- paste0(v,"2003ws")
+  col04 <- paste0(v,"2004ws")
+  col05 <- paste0(v,"2005ws")
+  col06 <- paste0(v,"2006ws")
+  col07 <- paste0(v,"2007ws")
+  col08 <- paste0(v,"2008ws")
+  col09 <- paste0(v,"2009ws")
+  col10 <- paste0(v,"2010ws")
+  col11 <- paste0(v,"2011ws")
+  col12 <- paste0(v,"2012ws")
+  col13 <- paste0(v,"2013ws")
+  col14 <- paste0(v,"2014ws")
+  col15 <- paste0(v,"2015ws")
+  col16 <- paste0(v,"2016ws")
+  col17 <- paste0(v,"2017ws")
+  new_col  <- paste0(v, "year")
+  
+  result_df <- result_df |>
+    mutate(
+      "{new_col}" := case_when(
+          YEAR == 1997~ .data[[col97]],
+          YEAR == 1998~ .data[[col98]],
+          YEAR == 1999~ .data[[col99]],
+          YEAR == 2000~ .data[[col00]],
+          YEAR == 2001~ .data[[col01]],
+          YEAR == 2002~ .data[[col02]],
+          YEAR == 2003~ .data[[col03]],
+          YEAR == 2004~ .data[[col04]],
+          YEAR == 2005~ .data[[col05]],
+          YEAR == 2006~ .data[[col06]],
+          YEAR == 2007~ .data[[col07]],
+          YEAR == 2008~ .data[[col08]],
+          YEAR == 2009~ .data[[col09]],
+          YEAR == 2010~ .data[[col10]],
+          YEAR == 2011~ .data[[col11]],
+          YEAR == 2012~ .data[[col12]],
+          YEAR == 2013~ .data[[col13]],
+          YEAR == 2014~ .data[[col14]],
+          YEAR == 2015~ .data[[col15]],
+          YEAR == 2016~ .data[[col16]],
+          YEAR == 2017~ .data[[col17]],
+          YEAR >= 2017~ .data[[col18]]))
+}
+
+n_p_leg <- result_df |>
+  select(COMID, Sample_Date, Metric_Name, ends_with("_year")) |> 
+  arrange(COMID,Metric_Name,Sample_Date)
+
+# Years are 1997-2017, missing 2010
+vars <- c("n_tin_","p_tin_")
+result_df <- left_join(PHAB_cal.val, StreamCat, by = "COMID")
+
+for (v in vars) {
+  col97 <- paste0(v,"1997ws")
+  col98 <- paste0(v,"1998ws")
+  col99 <- paste0(v,"1999ws")
+  col00 <- paste0(v,"2000ws")
+  col01 <- paste0(v,"2001ws")
+  col02 <- paste0(v,"2002ws")
+  col03 <- paste0(v,"2003ws")
+  col04 <- paste0(v,"2004ws")
+  col05 <- paste0(v,"2005ws")
+  col06 <- paste0(v,"2006ws")
+  col07 <- paste0(v,"2007ws")
+  col08 <- paste0(v,"2008ws")
+  col09 <- paste0(v,"2009ws")
+  col11 <- paste0(v,"2011ws")
+  col12 <- paste0(v,"2012ws")
+  col13 <- paste0(v,"2013ws")
+  col14 <- paste0(v,"2014ws")
+  col15 <- paste0(v,"2015ws")
+  col16 <- paste0(v,"2016ws")
+  col17 <- paste0(v,"2017ws")
+  new_col  <- paste0(v, "year")
+  
+  result_df <- result_df |>
+    mutate(
+      "{new_col}" := case_when(
+          YEAR == 1997~ .data[[col97]],
+          YEAR == 1998~ .data[[col98]],
+          YEAR == 1999~ .data[[col99]],
+          YEAR == 2000~ .data[[col00]],
+          YEAR == 2001~ .data[[col01]],
+          YEAR == 2002~ .data[[col02]],
+          YEAR == 2003~ .data[[col03]],
+          YEAR == 2004~ .data[[col04]],
+          YEAR == 2005~ .data[[col05]],
+          YEAR == 2006~ .data[[col06]],
+          YEAR == 2007~ .data[[col07]],
+          YEAR == 2008~ .data[[col08]],
+          YEAR == 2009~ .data[[col09]],
+          YEAR == 2010~ .data[[col09]],
+          YEAR == 2011~ .data[[col11]],
+          YEAR == 2012~ .data[[col12]],
+          YEAR == 2013~ .data[[col13]],
+          YEAR == 2014~ .data[[col14]],
+          YEAR == 2015~ .data[[col15]],
+          YEAR == 2016~ .data[[col16]],
+          YEAR == 2017~ .data[[col17]],
+          YEAR >= 2017~ .data[[col18]]))
+}
+
+n_p_tin <- result_df |>
+  select(COMID, Sample_Date, Metric_Name, ends_with("_year")) |> 
+  arrange(COMID,Metric_Name,Sample_Date)
+    
+# Years are 1998, 2000, 2002, 2004,2006,2008,2010,2012
+vars <- c("n_usgsww_")
+result_df <- left_join(PHAB_cal.val, StreamCat, by = "COMID")
+
+for (v in vars) {
+
+  col98 <- paste0(v,"1998ws")
+  col00 <- paste0(v,"2000ws")
+  col02 <- paste0(v,"2002ws")
+  col04 <- paste0(v,"2004ws")
+  col06 <- paste0(v,"2006ws")
+  col08 <- paste0(v,"2008ws")
+  col10 <- paste0(v,"2010ws")
+  col12 <- paste0(v,"2012ws")
+  new_col  <- paste0(v, "year")
+  
+  result_df <- result_df |>
+    mutate(
+      "{new_col}" := case_when(
+        YEAR <= 1998 ~ .data[[col98]],
+        YEAR > 1998 & YEAR < 2000 ~ .data[[col98]],
+        YEAR == 2000 ~ .data[[col00]],
+        YEAR > 2000 & YEAR < 2002 ~ .data[[col00]], 
+        YEAR == 2002 ~ .data[[col02]],
+        YEAR > 2002 & YEAR < 2004 ~ .data[[col02]], 
+        YEAR ==  2004 ~ .data[[col04]],
+        
+        YEAR > 2004 & YEAR < 2006 ~ .data[[col04]], 
+        YEAR == 2006 ~ .data[[col06]],
+        YEAR > 2006 & YEAR < 2008 ~ .data[[col06]], 
+        YEAR ==  2008 ~ .data[[col08]],
+        
+        YEAR > 2008 & YEAR < 2010 ~ .data[[col08]], 
+        YEAR == 2010 ~ .data[[col10]],
+        YEAR > 2010 & YEAR < 2012 ~ .data[[col10]], 
+        YEAR >=  2012 ~ .data[[col12]]))
+}
+
+n_usgsww <- result_df |>
+  select(COMID, Sample_Date, Metric_Name, ends_with("_year")) |> 
+  arrange(COMID,Metric_Name,Sample_Date)
+
+# Years are 1997-2013, missing 2010
+vars <- c("p_dep_")
+result_df <- left_join(PHAB_cal.val, StreamCat, by = "COMID")
+
+for (v in vars) {
+  col97 <- paste0(v,"1997ws")
+  col98 <- paste0(v,"1998ws")
+  col99 <- paste0(v,"1999ws")
+  col00 <- paste0(v,"2000ws")
+  col01 <- paste0(v,"2001ws")
+  col02 <- paste0(v,"2002ws")
+  col03 <- paste0(v,"2003ws")
+  col04 <- paste0(v,"2004ws")
+  col05 <- paste0(v,"2005ws")
+  col06 <- paste0(v,"2006ws")
+  col07 <- paste0(v,"2007ws")
+  col08 <- paste0(v,"2008ws")
+  col09 <- paste0(v,"2009ws")
+  col10 <- paste0(v,"2010ws")
+  col11 <- paste0(v,"2011ws")
+  col12 <- paste0(v,"2012ws")
+  col13 <- paste0(v,"2013ws")
+  new_col  <- paste0(v, "year")
+  
+  result_df <- result_df |>
+    mutate(
+      "{new_col}" := case_when(
+          YEAR == 1997~ .data[[col97]],
+          YEAR == 1998~ .data[[col98]],
+          YEAR == 1999~ .data[[col99]],
+          YEAR == 2000~ .data[[col00]],
+          YEAR == 2001~ .data[[col01]],
+          YEAR == 2002~ .data[[col02]],
+          YEAR == 2003~ .data[[col03]],
+          YEAR == 2004~ .data[[col04]],
+          YEAR == 2005~ .data[[col05]],
+          YEAR == 2006~ .data[[col06]],
+          YEAR == 2007~ .data[[col07]],
+          YEAR == 2008~ .data[[col08]],
+          YEAR == 2009~ .data[[col09]],
+          YEAR == 2010~ .data[[col09]],
+          YEAR == 2011~ .data[[col11]],
+          YEAR == 2012~ .data[[col12]],
+          YEAR >= 2013~ .data[[col13]]))
+}
+
+p_dep <- result_df |>
+  select(COMID, Sample_Date, Metric_Name, ends_with("_year")) |> 
+  arrange(COMID,Metric_Name,Sample_Date)
+
+# Years are 2000-2011
+vars <- c("pctfire")
+result_df <- left_join(PHAB_cal.val, StreamCat, by = "COMID")
+
+for (v in vars) {
+  col00 <- paste0(v,"2000ws")
+  col01 <- paste0(v,"2001ws")
+  col02 <- paste0(v,"2002ws")
+  col03 <- paste0(v,"2003ws")
+  col04 <- paste0(v,"2004ws")
+  col05 <- paste0(v,"2005ws")
+  col06 <- paste0(v,"2006ws")
+  col07 <- paste0(v,"2007ws")
+  col08 <- paste0(v,"2008ws")
+  col09 <- paste0(v,"2009ws")
+  col10 <- paste0(v,"2010ws")
+  new_col  <- paste0(v, "_year")
+  
+  result_df <- result_df |>
+    mutate(
+      "{new_col}" := case_when(
+          YEAR <= 2000~ .data[[col00]],
+          YEAR == 2001~ .data[[col01]],
+          YEAR == 2002~ .data[[col02]],
+          YEAR == 2003~ .data[[col03]],
+          YEAR == 2004~ .data[[col04]],
+          YEAR == 2005~ .data[[col05]],
+          YEAR == 2006~ .data[[col06]],
+          YEAR == 2007~ .data[[col07]],
+          YEAR == 2008~ .data[[col08]],
+          YEAR == 2009~ .data[[col09]],
+          YEAR >= 2010~ .data[[col10]]))
+}
+
+pctfire <- result_df |>
+  select(COMID, Sample_Date, Metric_Name, ends_with("_year")) |> 
+  arrange(COMID,Metric_Name,Sample_Date)
+
+# Years are 2001-2013
+vars <- c("pctfrstloss")
+result_df <- left_join(PHAB_cal.val, StreamCat, by = "COMID")
+
+for (v in vars) {
+  col01 <- paste0(v,"2001ws")
+  col02 <- paste0(v,"2002ws")
+  col03 <- paste0(v,"2003ws")
+  col04 <- paste0(v,"2004ws")
+  col05 <- paste0(v,"2005ws")
+  col06 <- paste0(v,"2006ws")
+  col07 <- paste0(v,"2007ws")
+  col08 <- paste0(v,"2008ws")
+  col09 <- paste0(v,"2009ws")
+  col10 <- paste0(v,"2010ws")
+  col11 <- paste0(v,"2011ws")
+  col12 <- paste0(v,"2012ws")
+  col13 <- paste0(v,"2013ws")
+  new_col  <- paste0(v, "_year")
+  
+  result_df <- result_df |>
+    mutate(
+      "{new_col}" := case_when(
+          YEAR <= 2001~ .data[[col01]],
+          YEAR == 2002~ .data[[col02]],
+          YEAR == 2003~ .data[[col03]],
+          YEAR == 2004~ .data[[col04]],
+          YEAR == 2005~ .data[[col05]],
+          YEAR == 2006~ .data[[col06]],
+          YEAR == 2007~ .data[[col07]],
+          YEAR == 2008~ .data[[col08]],
+          YEAR == 2009~ .data[[col09]],
+          YEAR == 2010~ .data[[col10]],
+          YEAR == 2011~ .data[[col11]],
+          YEAR == 2012~ .data[[col12]],
+          YEAR >= 2013~ .data[[col13]]))
+}
+
+pctfrstloss <- result_df |>
+  select(COMID, Sample_Date, Metric_Name, ends_with("_year")) |> 
+  arrange(COMID,Metric_Name,Sample_Date)
+
+SC_mult_all <- cbind(fire, landcover, n_p_leg, n_p_tin,
+               n_usgsww,p_dep,pctfire,pctfrstloss,prism,temperature) |> 
+    (\(x) select(x, sort(names(x))))()  # alphabetize columns 
+
+# Remove all columns with a year and join with SC_mult_all
+PHAB_SC_cal.val <- StreamCat |> 
+  select(!starts_with(c("mast", "msst", "mwst"))) |> 
+  select(!starts_with(c("pctagslphigh","pctagslpmid","pctbl","pctconif","pctcrop","pctdecid","pctgrs","pcthay",
+                        "pcthbwet","pctice","pctimp","pctimpslphigh","pctimpslpmid","pctmxfst","pctow","pctshrb",
+                        "pcturbhi","pcturblo","pcturbmd","pcturbop","pctwdwet"))) |> 
+  select(!starts_with(c("pctburnarea","pcthighsev","pctincvegresp","pctlowsev","pctmodsev","pctnonprocmask","pctundsev"))) |> 
+  select(!starts_with(c("n_leg_","p_leg_"))) |> 
+  select(!starts_with(c("n_tin_","p_tin_"))) |> 
+  select(!starts_with(c("precip","tmean"))) |> 
+  select(!starts_with(c("n_usgsww_"))) |> 
+  select(!starts_with(c("p_dep_"))) |> 
+  select(!starts_with(c("pctfire"))) |> 
+  select(!starts_with(c("pctfrstloss"))) |> 
+  left_join(PHAB_cal.val, by = "COMID") |> 
+  inner_join(SC_mult_all, by = c("COMID", "Sample_Date", "Metric_Name")) |> 
+  relocate(org_id:cal_val, .before = everything()) |> 
+  relocate(DAY, .after = COMID)
+
+rm(list = ls(pattern = "^col"))
+rm(list = c("fire", "landcover", "n_p_leg", "n_p_tin",
+               "n_usgsww","p_dep","pctfire","pctfrstloss","prism","temperature","result_df"))
 ```
 
+
+ 
